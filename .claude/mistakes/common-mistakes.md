@@ -75,4 +75,4 @@ Entry format:
 - **Why it matters:** work done on `develop` or `main` by accident can end up committed there without a PR, or mixed with other work.
 - **How to avoid:** the first tool call of any new Lane A/B/C (or docs) piece of work is the branch step: `git status`, fetch, update `develop`, `git switch -c <branch>`. Only then write files.
 - **Evidence:** 2026-11-28, the developer-README workflow change (caught by Claude; the file was untracked and moved to the branch).
-- **Seen:** 1× (last 2026-11-28) · **Clean streak:** 0/3
+- **Seen:** 1× (last 2026-11-28) · **Clean streak:** 1/3 (2026-11-28: review-dashboard, branch created before the README/spec)
