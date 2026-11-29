@@ -2,7 +2,7 @@
 
 A personal tool that finds jobs on Indeed, uses a **local LLM** to read each job description and either **pick the best-matching resume** from a resume library or **skip** the job, then pre-fills the application. **A human approves every application before submit.**
 
-> Status: **Step 1 (matcher) and Step 2 (Indeed scanner + SQLite job store + `decide` over the DB) are built.** Steps 3–4 (review dashboard, form filler) are *(planned)*. Update this file as pieces get built.
+> Status: **Step 1 (matcher), Step 2 (Indeed scanner + SQLite job store + `decide` over the DB) and Step 3 (review dashboard) are built.** Step 4 (form filler) is *(planned)*. Update this file as pieces get built.
 
 ---
 
@@ -24,17 +24,18 @@ A personal tool that finds jobs on Indeed, uses a **local LLM** to read each job
 Short guide for humans: `documentation/development/WORKFLOW-GUIDE.md`. Full workflow: `documentation/development/AI-DEVELOPMENT-WORKFLOW.md`. Focused rules: `.claude/rules/`. Slash commands: `.claude/commands/` (`/define-feature`, `/plan-feature`, `/implement-feature`, `/review-feature`, `/remediate-review`, `/plan-small-change`, `/implement-small-change`, `/review-small-change`).
 
 1. **Classify work first.** A: new capability → `documentation/development/features/<capability>/`. B: material change → `features/<capability>/changes/<change>/`. C: small fix → `documentation/development/changes/<change>/`. D: trivial chat tweak → just do it, add a `changelog.md` line if documented behaviour changed. If "small" work touches business behaviour, persisted data meaning, the DB schema, safety rules (auto-submit, Indeed account protection, local-only data), the LLM decision contract or prompts, say so and recommend Lane B.
-2. **Lanes A/B:** `specification.md` (numbered ACs) → `implementation-plan.md` → **`plan-approval.md`** → implement → `review.md` → remediate. The approval is written by the developer, **or recorded by the AI only when the developer explicitly approves that specific plan in chat** (ADR-0005): mark it "Recorded by the AI from the developer's chat approval", quote their words, add the date and the approved commit hash. **Never approve on your own, from a vague go-ahead, or with blocking open questions. Never fake one.** No implementation for A/B without it.
-3. **Lanes C/D** proceed on the developer's go-ahead in chat.
+2. **Lanes A/B:** the developer's `README.md` (short, plain-English what/why/must have/done when; template `templates/feature-readme.md`. `/define-feature` stops and asks for it if it's missing) → `specification.md` (numbered ACs) → `implementation-plan.md` → **`plan-approval.md`** → implement → `review.md` → remediate. The approval is written by the developer, **or recorded by the AI only when the developer explicitly approves that specific plan in chat** (ADR-0005): mark it "Recorded by the AI from the developer's chat approval", quote their words, add the date and the approved commit hash. **Never approve on your own, from a vague go-ahead, or with blocking open questions. Never fake one.** No implementation for A/B without it.
+3. **Lane C** starts from the developer's `request.md` (`/plan-small-change` stops if it's missing) and proceeds on their go-ahead in chat. **Lane D** proceeds on a chat request.
 4. **Schema changes only via SQL migration files** in `src/jobbot/migrations/NNNN_name.sql` (applied by `JobStore` via `PRAGMA user_version`). No DDL in Python code. Never edit a migration that has already been applied; add a new numbered file instead. Destructive changes (drops, data rewrites) need explicit approval.
 5. Before coding: read the feature's spec/plan and the existing code, list ambiguities and **ask rather than invent rules**. Then plan briefly, implement, run `pytest` + `ruff`, check against the ACs, and update docs. **Never claim a command passed without running it.**
 6. Chat instructions may refine or override a spec: point out any conflict in one line, follow the developer's choice, and record it in the docs (the repo is the lasting record, not the chat).
-7. Stay in scope. No new frameworks or libraries without proposing them first. Record significant decisions as ADRs in `documentation/development/decisions/`.
-8. **Common-mistakes log** (`.claude/mistakes/common-mistakes.md`, loaded below). Before finishing a task, check your work against every relevant "How to avoid" line. Add an entry when the developer corrects you or a review finds a defect you introduced. If the same mistake happens again, add 1 to its count and reset its streak. Add 1 to the streak when you avoided a mistake whose situation came up. Delete an entry at a streak of 3/3 or when a test/lint/hook now guards against it. Report all changes to the log at the end of the task.
+7. **Branch per piece of work (ADR-0006).** `develop` is the development branch; `main` is stable. Before writing the first file of new Lane A/B/C work (at `/define-feature` or `/plan-small-change`), create its branch from the **latest `develop`**: `git fetch origin`, `git switch develop`, `git pull --ff-only`, then `git switch -c feature/<capability>` (Lane A), `change/<capability>-<change>` (Lane B) or `fix/<change>` (Lane C). If the tree isn't clean, stop and ask. Never commit feature work directly to `develop` or `main`; it goes into `develop` by a PR that the developer merges. Details: `documentation/development/standards/git.md`.
+8. Stay in scope. No new frameworks or libraries without proposing them first. Record significant decisions as ADRs in `documentation/development/decisions/`.
+9. **Common-mistakes log** (`.claude/mistakes/common-mistakes.md`, loaded below). Before finishing a task, check your work against every relevant "How to avoid" line. Add an entry when the developer corrects you or a review finds a defect you introduced. If the same mistake happens again, add 1 to its count and reset its streak. Add 1 to the streak when you avoided a mistake whose situation came up. Delete an entry at a streak of 3/3 or when a test/lint/hook now guards against it. Report all changes to the log at the end of the task.
 
 @.claude/mistakes/common-mistakes.md
 
-Capabilities: `resume-matcher`, `indeed-scanner` and `job-store` are built (as-built specs are awaiting the developer's review). `review-dashboard` and `form-filler` are planned (no spec yet).
+Capabilities: `resume-matcher`, `indeed-scanner` and `job-store` are built (as-built specs are awaiting the developer's review). `review-dashboard` is built (2026-11-28; its review found 9 findings, awaiting `/remediate-review`). `form-filler` is planned (no spec yet).
 
 ---
 
@@ -91,7 +92,8 @@ SCAN ──▶ FILTER ──▶ DECIDE (LLM) ──▶ REVIEW (user) ──▶ F
 
 Job status lifecycle (`src/jobbot/db.py`):
 - After scan and decide: `new` → `filtered_out` | `skipped` | `pending_review` (apply + Easily apply) | `manual` (apply, but external apply) | `duplicate` | `failed`
-- Later steps: `pending_review` → `approved` | `rejected` → `filling` → `ready_to_submit` → `applied`
+- Review (dashboard, built): `pending_review` → `approved` | `rejected` (undo goes back to `pending_review`); `manual` → `applied` by hand (undo back to `manual`). Every review action is checked in `JobStore` (`REVIEW_TRANSITIONS`) and logged in the `job_events` table.
+- Later steps (form filler): `approved` → `filling` → `ready_to_submit` → `applied`
 
 ### Indeed scanning (step 2): how it works and what was learned
 - **Scan and decide are separate commands** (`jobbot scan`, then `jobbot decide`, or `scan --decide`). The browser shouldn't sit open while a slow local LLM thinks, and jobs can be scanned even when the LLM can't load.
@@ -113,9 +115,10 @@ Job status lifecycle (`src/jobbot/db.py`):
 Built so far:
 - Step 1: `config.py`, `models.py`, `text.py`, `llm/`, `resumes/` (`library.py`, `parser.py`, `profiler.py`), `matcher/` (`filters.py`, `company_type.py`, `decide.py`) and `cli.py`.
 - Step 2: `db.py` (SQLite `JobStore`), `pipeline.py` (`decide_pending`), `browser.py` (persistent headed Chrome + `wait_for_human`), `platforms/indeed/parse.py` (pure HTML/JSON parsing) and `platforms/indeed/scanner.py`.
+- Step 3: `dashboard/app.py` (Streamlit review page), `dashboard/view.py` (pure helpers: plain-text rendering, safe Indeed links), `dashboard/launch.py` (`streamlit run` command: 127.0.0.1 only, usage statistics off), the review methods in `db.py` and migration `0002_review.sql`.
 - Tests: `tests/fixtures/jds/*.yaml` (sample JDs with an `expected:` block, used by `jobbot eval`) and `tests/fixtures/indeed/search_page.html` (a trimmed **real** Indeed results page).
 
-The dashboard and the form filler are still planned.
+The form filler is still planned.
 
 Implementation notes:
 - The LLM's `resume_id` / `role_track` are constrained by JSON-schema enums built from `resumes.yaml` (`decision_schema`). The code then post-checks the result: a score below the threshold downgrades it to skip, and `select_resume` enforces the role + company-type variant.
@@ -160,7 +163,10 @@ local-llm-job-automate/
 │   │       ├── scanner.py      # search + job detail scraping
 │   │       └── applier.py      # Easily-apply form filler (stops pre-submit)
 │   ├── answers.py              # screening question → profile answer mapping
-│   ├── dashboard/app.py        # Streamlit review UI
+│   ├── dashboard/
+│   │   ├── app.py              # Streamlit review UI
+│   │   ├── view.py             # pure helpers (escaping, safe links, cards)
+│   │   └── launch.py           # streamlit command: 127.0.0.1, telemetry off
 │   └── cli.py                  # entry points
 └── tests/
     └── fixtures/               # sample JDs + expected decisions
@@ -220,9 +226,10 @@ jobbot scan [-s NAME] [--pages N] [--decide]   # run searches -> data/jobs.db (o
 jobbot decide [--limit N] [--retry-failed]     # LLM on all `new` jobs in the DB
 jobbot jobs [--status pending_review]  # status counts + table
 jobbot show ID                         # one job: decision + full description
+jobbot dashboard [--port N]            # local review page on http://127.0.0.1:8501 (no LLM, no browser)
 jobbot --model llama3.2 eval           # same, with another Ollama model
 pytest                                 # unit tests (no LLM)
 ruff check src tests; ruff format src tests
 ```
 
-Planned: `jobbot dashboard` (review UI), `jobbot fill` (fill approved jobs, stop before submit), `pytest -m llm`.
+Planned: `jobbot fill` (fill approved jobs, stop before submit), `pytest -m llm`.

@@ -9,6 +9,13 @@ Opened by `JobStore` (`src/jobbot/db.py`). The schema is defined only by the mig
 `src/jobbot/migrations/NNNN_name.sql`. `JobStore` applies every file whose number is higher than
 `PRAGMA user_version`, in order, and then sets `user_version` to that number
 ([ADR-0003](../decisions/ADR-0003-sql-migration-files.md)). Schema version 1 (`0001_init.sql`) is the `jobs` table below.
+Schema version 2 (`0002_review.sql`, review-dashboard) adds three nullable review columns to
+`jobs` and the `job_events` table. It is non-destructive: no existing column changes meaning
+and no data is rewritten.
+
+Connections use a busy timeout of `db.BUSY_TIMEOUT_S` (5 s), so the dashboard and a running
+`scan` / `decide` can write to the same file. Each review action is one short
+`BEGIN IMMEDIATE` transaction.
 
 ### Table `jobs`
 
@@ -38,12 +45,35 @@ One row per platform job, plus its latest decision.
 | `decision_json` | TEXT | Full `Decision` model as JSON (includes `stage`, `role_track`, `company_type`, `notes`, `model`, `prompt_version`, `latency_s`) |
 | `error` | TEXT | Last error (failed decision, duplicate of job #N) |
 | `first_seen_at`, `updated_at`, `decided_at` | TEXT | ISO timestamps (local time, seconds) |
+| `review_resume_id` | TEXT (v2) | The developer's resume override from the dashboard. NULL = use the bot's `resume_id`. The **effective resume** (`db.effective_resume`) is this, else `resume_id` |
+| `review_note` | TEXT (v2) | Optional note (max 500 chars) given with the latest approve / reject / mark-applied. Cleared by undo |
+| `reviewed_at` | TEXT (v2) | Local ISO time of the latest approve / reject / change-resume. NULL after an undo |
 
 Constraints and indexes: `UNIQUE (platform, job_key)`, `idx_jobs_status (status)`,
 `idx_jobs_desc (description_sha256)`.
 
-Columns for review and fill (approval time, edited resume, fill results, LLM-generated answers)
-will be added by migrations when `review-dashboard` and `form-filler` are built.
+The review columns are written only by the `JobStore` review methods. The bot's decision columns
+(`decision`, `resume_id`, `score`, `reason`, `decision_json`, `decided_at`) are never changed by a
+review. Columns for the form filler (fill results, LLM-generated answers) will be added by a
+migration when `form-filler` is built.
+
+### Table `job_events` (v2)
+
+Append-only history of review actions. One row per action, written in the same transaction as
+the status change. Rows are never updated or deleted.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | INTEGER PK | Order of the events |
+| `job_id` | INTEGER NOT NULL | `jobs.id` (the foreign key is documentation only: `PRAGMA foreign_keys` is off and jobs are never deleted) |
+| `action` | TEXT NOT NULL | `approve`, `reject`, `change_resume`, `undo`, `mark_applied`, `undo_applied` |
+| `from_status`, `to_status` | TEXT NOT NULL | The job's status before and after |
+| `resume_id` | TEXT | The effective resume after the action |
+| `note` | TEXT | The note given with the action, if any |
+| `created_at` | TEXT NOT NULL | Local ISO time (seconds) |
+
+Indexes: `idx_job_events_job (job_id, id)` (latest event per job, used by `undo_applied`) and
+`idx_job_events_created (created_at)` (the History tab).
 
 ### Status lifecycle
 
@@ -55,8 +85,10 @@ will be added by migrations when `review-dashboard` and `form-filler` are built.
   │                 └──▶ failed ──(decide --retry-failed)──▶ new
   └──(same description as another job)──▶ duplicate
 
- pending_review ──▶ approved ──▶ filling ──▶ ready_to_submit ──▶ applied        (planned)
-                └─▶ rejected
+ pending_review ──(dashboard)──▶ approved | rejected ──(undo)──▶ pending_review
+ pending_review ──(change resume)──▶ pending_review
+ manual ──(mark as applied, by hand)──▶ applied ──(undo, only if the latest event is mark_applied)──▶ manual
+ approved ──▶ filling ──▶ ready_to_submit ──▶ applied        (form filler, planned)
 ```
 
 | Status | Set by | Meaning |
@@ -68,15 +100,20 @@ will be added by migrations when `review-dashboard` and `form-filler` are built.
 | `pending_review` | `save_decision` | Apply, Easily apply: waits for the user |
 | `manual` | `save_decision` | Apply, external apply: the user applies on the company site |
 | `failed` | `mark_failed` | Bad LLM output (invalid JSON) after one retry. `LLMUnavailable`, including a timeout (`LLMTimeout`), does not mark jobs; the run stops |
-| `approved` / `rejected` | dashboard (planned) | The user's review |
+| `approved` / `rejected` | `JobStore.approve` / `reject` (+ `approve_many` / `reject_many`), only from a developer action in the dashboard | The user's review. `undo_review` sends them back to `pending_review` until the filler starts (`filling`) |
 | `filling` / `ready_to_submit` | form filler (planned) | Bot fills, stops before Submit |
-| `applied` | form filler (planned) | Confirmation page detected after the user clicked Submit |
+| `applied` | `JobStore.mark_applied` (dashboard, `manual` jobs applied by hand); form filler (planned) | Applied. A hand-marked `applied` can go back to `manual` with `undo_applied` |
+
+Review transitions are enforced in `JobStore` by `db.REVIEW_TRANSITIONS`; a refused one raises
+`ReviewError` and changes nothing. `save_decision` and `mark_failed` only update a `new` job and
+`set_description` only a job without a description (otherwise `ReviewError`), so a re-scan or
+`decide` (even 2 overlapping runs) never overwrites a review. `decide_pending` counts such a job as `not_saved` and goes on.
 
 ## Files in `data/`
 
 | File | Written by | Contents |
 |---|---|---|
-| `jobs.db` | `JobStore` | The table above |
+| `jobs.db` | `JobStore` (CLI and the review dashboard) | The tables above |
 | `resume_profiles.json` | `resumes/profiler.py` | Cache of LLM resume summaries, keyed by resume id. Each entry: `sha256` of the file, `file`, `prompt_version`, `model`, `profile` (`headline`, `total_experience_years`, `seniority`, `core_skills`, `other_skills`, `domains`, `highlights`, `summary`). An entry is rebuilt when the file hash, prompt version or model changes. Stale ids are dropped |
 | `decisions.jsonl` | `matcher/decide.py` (`Matcher._log`) | Append-only, one JSON object per decision: `ts`, `job` (`title`, `company`, `location`, `url`, `platform`, `description_sha256`) and `decision` (the full `Decision` model, incl. `model`, `prompt_version`, `latency_s`). Used for accuracy review and prompt comparisons |
 | `screenshots/` | `browser.save_snapshot`, called by the scanner (`platforms/indeed/scanner.py`) at its failure points; the planned form filler can reuse it | Failure snapshot sets `<YYYYMMDD-HHMMSS-mmm>_<reason>[_<jobkey>].png` + `.html` (local time; full-page PNG; page HTML as UTF-8). Reasons: `goto_error`, `no_cards`, `dom_fallback`, `json_empty`, `no_description` (with the sanitised job key, `[A-Za-z0-9]{1,32}`), `human_timeout`. After each save only the newest `browser.screenshots_keep` (default 50) sets are kept; files not matching that name pattern are never touched. **May contain the signed-in name/email and session tokens:** never share, commit or turn into a fixture without scrubbing |
@@ -85,7 +122,7 @@ will be added by migrations when `review-dashboard` and `form-filler` are built.
 
 | File | Committed? | Contents |
 |---|---|---|
-| `config/settings.example.yaml` | yes | Documented defaults for `llm`, `matching`, `browser`, `scan` (incl. `browser.screenshots_keep`: newest failure snapshot sets kept, int >= 1, default 50) |
+| `config/settings.example.yaml` | yes | Documented defaults for `llm`, `matching`, `browser`, `scan`, `dashboard` (incl. `browser.screenshots_keep`: newest failure snapshot sets kept, int >= 1, default 50; `dashboard.port`: 1024–65535, default 8501; `dashboard.list_limit`: max rows per dashboard tab, int >= 1, default 200) |
 | `config/settings.yaml` | **no** | The user's overrides (every key optional); validated by `config.Settings` |
 | `config/searches.yaml` | yes | Indeed searches (`name`, `query`, `location`, `max_pages`, `fromage`, `sort`, `extra_params`) |
 | `config/mnc_companies.txt` | yes | User-maintained MNC list (first source for company type) |

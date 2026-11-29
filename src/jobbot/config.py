@@ -71,11 +71,23 @@ class ScanSettings(BaseModel):
     max_new_jobs_per_run: int = 80  # stop fetching descriptions after this many new jobs
 
 
+# Allowed ports for `jobbot dashboard` (config and --port): no privileged ports.
+DASHBOARD_PORT_MIN = 1024
+DASHBOARD_PORT_MAX = 65535
+
+
+class DashboardSettings(BaseModel):
+    # `jobbot dashboard` serves on 127.0.0.1 only; this is the port.
+    port: int = Field(default=8501, ge=DASHBOARD_PORT_MIN, le=DASHBOARD_PORT_MAX)
+    list_limit: int = Field(default=200, ge=1)  # max rows shown per tab (no paging)
+
+
 class Settings(BaseModel):
     llm: LLMSettings = Field(default_factory=LLMSettings)
     matching: MatchingSettings = Field(default_factory=MatchingSettings)
     browser: BrowserSettings = Field(default_factory=BrowserSettings)
     scan: ScanSettings = Field(default_factory=ScanSettings)
+    dashboard: DashboardSettings = Field(default_factory=DashboardSettings)
     resumes_dir: Path = RESUMES_DIR
     data_dir: Path = DATA_DIR
     config_dir: Path = CONFIG_DIR
