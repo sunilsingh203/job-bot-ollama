@@ -2,7 +2,7 @@
 
 A personal tool that finds jobs on Indeed, uses a **local LLM** to read each job description and either **pick the best-matching resume** from a resume library or **skip** the job, then pre-fills the application. **A human approves every application before submit.**
 
-> Status: **Step 1 (matcher) and Step 2 (Indeed scanner + SQLite job store + `decide` over the DB) are built.** Steps 3–4 (review dashboard, form filler) are *(planned)*. Update this file as pieces get built.
+> Status: **Step 1 (matcher), Step 2 (Indeed scanner + SQLite job store + `decide` over the DB) and Step 3 (review dashboard) are built.** Step 4 (form filler) is *(planned)*. Update this file as pieces get built.
 
 ---
 
@@ -35,7 +35,7 @@ Short guide for humans: `documentation/development/WORKFLOW-GUIDE.md`. Full work
 
 @.claude/mistakes/common-mistakes.md
 
-Capabilities: `resume-matcher`, `indeed-scanner` and `job-store` are built (as-built specs are awaiting the developer's review). `review-dashboard` and `form-filler` are planned (no spec yet).
+Capabilities: `resume-matcher`, `indeed-scanner` and `job-store` are built (as-built specs are awaiting the developer's review). `review-dashboard` is built (2026-11-28; its review found 9 findings, awaiting `/remediate-review`). `form-filler` is planned (no spec yet).
 
 ---
 
@@ -92,7 +92,8 @@ SCAN ──▶ FILTER ──▶ DECIDE (LLM) ──▶ REVIEW (user) ──▶ F
 
 Job status lifecycle (`src/jobbot/db.py`):
 - After scan and decide: `new` → `filtered_out` | `skipped` | `pending_review` (apply + Easily apply) | `manual` (apply, but external apply) | `duplicate` | `failed`
-- Later steps: `pending_review` → `approved` | `rejected` → `filling` → `ready_to_submit` → `applied`
+- Review (dashboard, built): `pending_review` → `approved` | `rejected` (undo goes back to `pending_review`); `manual` → `applied` by hand (undo back to `manual`). Every review action is checked in `JobStore` (`REVIEW_TRANSITIONS`) and logged in the `job_events` table.
+- Later steps (form filler): `approved` → `filling` → `ready_to_submit` → `applied`
 
 ### Indeed scanning (step 2): how it works and what was learned
 - **Scan and decide are separate commands** (`jobbot scan`, then `jobbot decide`, or `scan --decide`). The browser shouldn't sit open while a slow local LLM thinks, and jobs can be scanned even when the LLM can't load.
@@ -114,9 +115,10 @@ Job status lifecycle (`src/jobbot/db.py`):
 Built so far:
 - Step 1: `config.py`, `models.py`, `text.py`, `llm/`, `resumes/` (`library.py`, `parser.py`, `profiler.py`), `matcher/` (`filters.py`, `company_type.py`, `decide.py`) and `cli.py`.
 - Step 2: `db.py` (SQLite `JobStore`), `pipeline.py` (`decide_pending`), `browser.py` (persistent headed Chrome + `wait_for_human`), `platforms/indeed/parse.py` (pure HTML/JSON parsing) and `platforms/indeed/scanner.py`.
+- Step 3: `dashboard/app.py` (Streamlit review page), `dashboard/view.py` (pure helpers: plain-text rendering, safe Indeed links), `dashboard/launch.py` (`streamlit run` command: 127.0.0.1 only, usage statistics off), the review methods in `db.py` and migration `0002_review.sql`.
 - Tests: `tests/fixtures/jds/*.yaml` (sample JDs with an `expected:` block, used by `jobbot eval`) and `tests/fixtures/indeed/search_page.html` (a trimmed **real** Indeed results page).
 
-The dashboard and the form filler are still planned.
+The form filler is still planned.
 
 Implementation notes:
 - The LLM's `resume_id` / `role_track` are constrained by JSON-schema enums built from `resumes.yaml` (`decision_schema`). The code then post-checks the result: a score below the threshold downgrades it to skip, and `select_resume` enforces the role + company-type variant.
@@ -161,7 +163,10 @@ local-llm-job-automate/
 │   │       ├── scanner.py      # search + job detail scraping
 │   │       └── applier.py      # Easily-apply form filler (stops pre-submit)
 │   ├── answers.py              # screening question → profile answer mapping
-│   ├── dashboard/app.py        # Streamlit review UI
+│   ├── dashboard/
+│   │   ├── app.py              # Streamlit review UI
+│   │   ├── view.py             # pure helpers (escaping, safe links, cards)
+│   │   └── launch.py           # streamlit command: 127.0.0.1, telemetry off
 │   └── cli.py                  # entry points
 └── tests/
     └── fixtures/               # sample JDs + expected decisions
@@ -221,9 +226,10 @@ jobbot scan [-s NAME] [--pages N] [--decide]   # run searches -> data/jobs.db (o
 jobbot decide [--limit N] [--retry-failed]     # LLM on all `new` jobs in the DB
 jobbot jobs [--status pending_review]  # status counts + table
 jobbot show ID                         # one job: decision + full description
+jobbot dashboard [--port N]            # local review page on http://127.0.0.1:8501 (no LLM, no browser)
 jobbot --model llama3.2 eval           # same, with another Ollama model
 pytest                                 # unit tests (no LLM)
 ruff check src tests; ruff format src tests
 ```
 
-Planned: `jobbot dashboard` (review UI), `jobbot fill` (fill approved jobs, stop before submit), `pytest -m llm`.
+Planned: `jobbot fill` (fill approved jobs, stop before submit), `pytest -m llm`.

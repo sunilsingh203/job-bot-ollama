@@ -1,9 +1,14 @@
 """SQLite job store (data/jobs.db). One row per platform job, plus its latest decision.
 
 Status lifecycle:
-  new -> filtered_out | skipped | pending_review | manual | duplicate | failed
-  pending_review -> approved | rejected -> filling -> ready_to_submit -> applied   (later steps)
+  new -> filtered_out | skipped | pending_review | manual | duplicate | failed   (scan + decide)
+  pending_review -> approved | rejected        (the developer, in the review dashboard)
+  approved | rejected -> pending_review        (undo, until the form filler starts)
+  manual -> applied -> manual                  (marked applied by hand; undo for misclicks)
+  approved -> filling -> ready_to_submit -> applied   (form filler, later step)
 `manual` = the LLM says apply, but the job is not "Easily apply" (user applies on the company site).
+Review transitions are enforced here (`REVIEW_TRANSITIONS`), not only in the UI. Each one writes
+a `job_events` row in the same transaction.
 """
 
 from __future__ import annotations
@@ -11,8 +16,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from importlib import resources
 from importlib.resources.abc import Traversable
@@ -119,6 +124,65 @@ def migrate(conn: sqlite3.Connection, migrations: Sequence[Migration] | None = N
 
 SCHEMA_VERSION: int = load_migrations()[-1].version
 
+# Seconds a write waits on a database locked by another process (a running scan / decide, or the
+# dashboard) before sqlite3 raises "database is locked" (BR-12).
+BUSY_TIMEOUT_S: float = 5.0
+# Longest review note accepted (longer is refused, not cut).
+REVIEW_NOTE_MAX_CHARS: int = 500
+# Rows a dashboard list shows at most by default.
+DEFAULT_LIST_LIMIT: int = 200
+
+
+class ReviewError(ValueError):
+    """A state change was refused (unknown job, wrong status, bad resume or note). Nothing changed.
+
+    ``status`` is the job's current status, or None if the job doesn't exist.
+    """
+
+    def __init__(self, job_id: int, status: str | None, message: str) -> None:
+        super().__init__(message)
+        self.job_id = job_id
+        self.status = status
+
+
+# action -> (allowed from-statuses, to-status). The single source for the review transitions
+# (review-dashboard spec, section 6).
+REVIEW_TRANSITIONS: dict[str, tuple[frozenset[str], str]] = {
+    "approve": (frozenset({"pending_review"}), "approved"),  # T-1
+    "reject": (frozenset({"pending_review"}), "rejected"),  # T-2
+    "change_resume": (frozenset({"pending_review"}), "pending_review"),  # T-3
+    "undo": (frozenset({"approved", "rejected"}), "pending_review"),  # T-4
+    "mark_applied": (frozenset({"manual"}), "applied"),  # T-5
+    "undo_applied": (frozenset({"applied"}), "manual"),  # T-5b (+ latest event check)
+}
+
+_ACTION_WORDS = {
+    "approve": "approve it",
+    "reject": "reject it",
+    "change_resume": "change its resume",
+    "undo": "undo its review",
+    "mark_applied": "mark it applied",
+    "undo_applied": "undo its applied mark",
+}
+
+
+@dataclass
+class BulkResult:
+    done: list[int] = field(default_factory=list)
+    refused: dict[int, str] = field(default_factory=dict)  # job id -> ReviewError message
+
+
+def effective_resume(row: sqlite3.Row) -> str | None:
+    """The resume the job will be applied with: the developer's override, else the bot's."""
+    return row["review_resume_id"] or row["resume_id"]
+
+
+# A review step's plan: given the locked job row, the column updates and the event's resume.
+_Plan = Callable[[sqlite3.Row], tuple[dict[str, Any], str | None]]
+# Placeholder a plan puts in a column; `_review` replaces it with the event's own time, so
+# `reviewed_at` and `job_events.created_at` are the same instant.
+_EVENT_TIME = object()
+
 # Statuses a job can be in before/without an LLM decision.
 UNDECIDED = ("new",)
 
@@ -139,7 +203,7 @@ class JobStore:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
-        self.conn = sqlite3.connect(path)
+        self.conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_S)
         self.conn.row_factory = sqlite3.Row
         try:
             migrate(self.conn)
@@ -202,7 +266,11 @@ class JobStore:
         return True
 
     def set_description(self, job_id: int, description: str) -> str:
-        """Store the full JD. Returns the new status ('new' or 'duplicate')."""
+        """Store the full JD. Returns the new status ('new' or 'duplicate').
+
+        Only for a job without a description: otherwise it raises `ReviewError` and changes
+        nothing, so a re-scan can never reset a reviewed job to 'new' (BR-12).
+        """
         job = Job(description=description)
         digest = job.description_sha256
         dup = self.conn.execute(
@@ -211,24 +279,35 @@ class JobStore:
         ).fetchone()
         status = "duplicate" if dup else "new"
         error = f"Same description as job #{dup['id']}" if dup else None
-        self.conn.execute(
+        cur = self.conn.execute(
             """UPDATE jobs SET description = ?, description_sha256 = ?, status = ?, error = ?,
-                   updated_at = ? WHERE id = ?""",
+                   updated_at = ? WHERE id = ? AND description IS NULL""",
             (description, digest, status, error, _now(), job_id),
         )
         self.conn.commit()
+        if cur.rowcount != 1:
+            row = self.get(job_id)
+            current = None if row is None else row["status"]
+            raise ReviewError(
+                job_id, current, f"job #{job_id} already has a description; not replaced"
+            )
         return status
 
     def save_decision(self, job_id: int, decision: Decision) -> str:
+        """Store the bot's decision on a 'new' job. Returns the new status.
+
+        If the job is no longer 'new' (e.g. it was reviewed meanwhile), it raises `ReviewError`
+        and changes nothing (BR-12).
+        """
         row = self.get(job_id)
         if row is None:
             raise KeyError(job_id)
         easy = None if row["easy_apply"] is None else bool(row["easy_apply"])
         status = status_for(decision, easy)
-        self.conn.execute(
+        cur = self.conn.execute(
             """UPDATE jobs SET status = ?, decision = ?, resume_id = ?, score = ?, reason = ?,
                    decision_json = ?, error = NULL, decided_at = ?, updated_at = ?
-               WHERE id = ?""",
+               WHERE id = ? AND status = 'new'""",
             (
                 status,
                 decision.decision,
@@ -242,14 +321,30 @@ class JobStore:
             ),
         )
         self.conn.commit()
+        if cur.rowcount != 1:
+            now_row = self.get(job_id)
+            current = None if now_row is None else now_row["status"]
+            raise ReviewError(job_id, current, f"job #{job_id} is now `{current}`; not saved")
         return status
 
     def mark_failed(self, job_id: int, error: str) -> None:
-        self.conn.execute(
-            "UPDATE jobs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+        """Mark a 'new' job 'failed' (bad LLM answer).
+
+        If the job is no longer 'new' (e.g. another decide run saved it and it was reviewed),
+        it raises `ReviewError` and changes nothing (BR-12).
+        """
+        cur = self.conn.execute(
+            "UPDATE jobs SET status = 'failed', error = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'new'",
             (error[:1000], _now(), job_id),
         )
         self.conn.commit()
+        if cur.rowcount != 1:
+            row = self.get(job_id)
+            current = None if row is None else row["status"]
+            raise ReviewError(
+                job_id, current, f"job #{job_id} is now `{current}`; not marked failed"
+            )
 
     def reset_failed(self) -> int:
         """Put failed jobs back to 'new' so `jobbot decide` retries them."""
@@ -259,6 +354,180 @@ class JobStore:
         )
         self.conn.commit()
         return cur.rowcount
+
+    # ------------------------------------------------------------ review (dashboard)
+
+    def _review(self, job_id: int, action: str, plan: _Plan) -> sqlite3.Row:
+        """Run one review action as a single short ``BEGIN IMMEDIATE`` transaction.
+
+        Reads the job under the write lock, checks the status against `REVIEW_TRANSITIONS`,
+        lets ``plan`` validate and pick the column updates, updates the row and appends a
+        `job_events` row. Any error rolls everything back. Returns the updated row.
+        """
+        allowed, to_status = REVIEW_TRANSITIONS[action]
+        self.conn.commit()  # no implicit transaction may be open before BEGIN
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.get(job_id)
+            if row is None:
+                raise ReviewError(job_id, None, f"job #{job_id} not found")
+            status = row["status"]
+            if status not in allowed:
+                raise ReviewError(
+                    job_id,
+                    status,
+                    f"job #{job_id} is now `{status}`; can't {_ACTION_WORDS[action]}",
+                )
+            updates, event_resume = plan(row)
+            now = _now()
+            updates = {k: now if v is _EVENT_TIME else v for k, v in updates.items()}
+            columns = {"status": to_status, **updates, "updated_at": now}
+            assignments = ", ".join(f"{name} = ?" for name in columns)  # names from code only
+            cur = self.conn.execute(
+                f"UPDATE jobs SET {assignments} WHERE id = ? AND status = ?",
+                (*columns.values(), job_id, status),
+            )
+            if cur.rowcount != 1:  # can't happen under the write lock; refuse rather than guess
+                raise ReviewError(job_id, status, f"job #{job_id} changed meanwhile; try again")
+            self.conn.execute(
+                """INSERT INTO job_events (job_id, action, from_status, to_status, resume_id,
+                       note, created_at) VALUES (?,?,?,?,?,?,?)""",
+                (job_id, action, status, to_status, event_resume, updates.get("review_note"), now),
+            )
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
+        result = self.get(job_id)
+        assert result is not None
+        return result
+
+    def approve(
+        self,
+        job_id: int,
+        *,
+        resume_id: str | None = None,
+        note: str | None = None,
+        known_resume_ids: Collection[str] | None,
+    ) -> sqlite3.Row:
+        """pending_review -> approved (T-1), optionally with another resume.
+
+        ``known_resume_ids`` = the ids in resumes.yaml, or None if the library couldn't be
+        loaded. Then an override is refused, but the bot's own resume is accepted.
+        """
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            clean = _clean_note(job_id, row["status"], note)
+            updates: dict[str, Any] = {"review_note": clean, "reviewed_at": _EVENT_TIME}
+            if resume_id is not None:
+                _check_resume(job_id, row["status"], resume_id, known_resume_ids)
+                updates["review_resume_id"] = _override(row, resume_id)
+                return updates, resume_id
+            effective = effective_resume(row)
+            if effective is None:
+                raise ReviewError(job_id, row["status"], f"job #{job_id} has no resume; pick one")
+            if known_resume_ids is not None and effective not in known_resume_ids:
+                raise ReviewError(
+                    job_id,
+                    row["status"],
+                    f"resume '{effective}' is not in the library; pick another",
+                )
+            return updates, effective
+
+        return self._review(job_id, "approve", plan)
+
+    def reject(self, job_id: int, *, note: str | None = None) -> sqlite3.Row:
+        """pending_review -> rejected (T-2), with an optional note."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            clean = _clean_note(job_id, row["status"], note)
+            return {"review_note": clean, "reviewed_at": _EVENT_TIME}, effective_resume(row)
+
+        return self._review(job_id, "reject", plan)
+
+    def change_resume(
+        self, job_id: int, resume_id: str, *, known_resume_ids: Collection[str] | None
+    ) -> sqlite3.Row:
+        """Pick another resume for a pending_review job without approving it (T-3)."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            _check_resume(job_id, row["status"], resume_id, known_resume_ids)
+            updates = {"review_resume_id": _override(row, resume_id), "reviewed_at": _EVENT_TIME}
+            return updates, resume_id
+
+        return self._review(job_id, "change_resume", plan)
+
+    def undo_review(self, job_id: int) -> sqlite3.Row:
+        """approved | rejected -> pending_review (T-4). Clears the review fields."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            cleared = {"review_resume_id": None, "review_note": None, "reviewed_at": None}
+            return cleared, row["resume_id"]
+
+        return self._review(job_id, "undo", plan)
+
+    def mark_applied(self, job_id: int, *, note: str | None = None) -> sqlite3.Row:
+        """manual -> applied (T-5): the developer applied on the company site by hand."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            clean = _clean_note(job_id, row["status"], note)
+            return {"review_note": clean}, effective_resume(row)
+
+        return self._review(job_id, "mark_applied", plan)
+
+    def undo_applied(self, job_id: int) -> sqlite3.Row:
+        """applied -> manual (T-5b), only if the job's latest event is a hand `mark_applied`."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            if self._latest_action(job_id) != "mark_applied":
+                raise ReviewError(
+                    job_id,
+                    row["status"],
+                    f"job #{job_id} was not marked applied by hand; can't undo its applied mark",
+                )
+            return {"review_note": None}, effective_resume(row)
+
+        return self._review(job_id, "undo_applied", plan)
+
+    def approve_many(
+        self,
+        job_ids: Sequence[int],
+        *,
+        note: str | None = None,
+        known_resume_ids: Collection[str] | None,
+    ) -> BulkResult:
+        """Approve each job with its effective resume and the optional note. A refused job
+        doesn't stop the others.
+
+        A locked database (`sqlite3.OperationalError`) is not caught: the action stops there.
+        """
+        result = BulkResult()
+        for job_id in job_ids:
+            try:
+                self.approve(job_id, note=note, known_resume_ids=known_resume_ids)
+            except ReviewError as e:
+                result.refused[job_id] = str(e)
+            else:
+                result.done.append(job_id)
+        return result
+
+    def reject_many(self, job_ids: Sequence[int], *, note: str | None = None) -> BulkResult:
+        """Reject each job. A refused job doesn't stop the others."""
+        result = BulkResult()
+        for job_id in job_ids:
+            try:
+                self.reject(job_id, note=note)
+            except ReviewError as e:
+                result.refused[job_id] = str(e)
+            else:
+                result.done.append(job_id)
+        return result
+
+    def _latest_action(self, job_id: int) -> str | None:
+        row = self.conn.execute(
+            "SELECT action FROM job_events WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,)
+        ).fetchone()
+        return None if row is None else row["action"]
 
     # ------------------------------------------------------------ reads
 
@@ -299,6 +568,50 @@ class JobStore:
         rows = self.conn.execute("SELECT status, COUNT(*) FROM jobs GROUP BY status")
         return {r[0]: r[1] for r in rows}
 
+    def list_statuses(
+        self, statuses: Sequence[str], limit: int = DEFAULT_LIST_LIMIT
+    ) -> list[sqlite3.Row]:
+        """Jobs in any of ``statuses``: highest score first, then the newest decision (BR-4)."""
+        if not statuses:
+            return []
+        marks = ",".join("?" for _ in statuses)
+        rows = self.conn.execute(
+            f"SELECT * FROM jobs WHERE status IN ({marks}) "
+            "ORDER BY score DESC, decided_at DESC, id DESC LIMIT ?",
+            (*statuses, limit),
+        )
+        return list(rows)
+
+    def reviewed(self, limit: int = DEFAULT_LIST_LIMIT) -> list[sqlite3.Row]:
+        """Approved and rejected jobs, the most recently reviewed first (the Undo list)."""
+        rows = self.conn.execute(
+            "SELECT * FROM jobs WHERE status IN ('approved', 'rejected') "
+            "ORDER BY reviewed_at DESC, id DESC LIMIT ?",
+            (limit,),
+        )
+        return list(rows)
+
+    def hand_applied(self, limit: int = DEFAULT_LIST_LIMIT) -> list[sqlite3.Row]:
+        """`applied` jobs whose latest event is a hand `mark_applied` (undoable, T-5b)."""
+        rows = self.conn.execute(
+            """SELECT j.* FROM jobs j
+               WHERE j.status = 'applied' AND (
+                   SELECT e.action FROM job_events e WHERE e.job_id = j.id
+                   ORDER BY e.id DESC LIMIT 1) = 'mark_applied'
+               ORDER BY j.updated_at DESC, j.id DESC LIMIT ?""",
+            (limit,),
+        )
+        return list(rows)
+
+    def history(self, limit: int = DEFAULT_LIST_LIMIT) -> list[sqlite3.Row]:
+        """Review events, newest first, with the job's title and company."""
+        rows = self.conn.execute(
+            """SELECT e.*, j.title, j.company FROM job_events e JOIN jobs j ON j.id = e.job_id
+               ORDER BY e.created_at DESC, e.id DESC LIMIT ?""",
+            (limit,),
+        )
+        return list(rows)
+
 
 def row_to_job(row: sqlite3.Row) -> Job:
     return Job(
@@ -323,3 +636,31 @@ def row_decision(row: sqlite3.Row) -> dict[str, Any] | None:
 
 def _b(value: bool | None) -> int | None:
     return None if value is None else int(value)
+
+
+def _clean_note(job_id: int, status: str, note: str | None) -> str | None:
+    """Strip a review note; empty means None. Longer than the limit is refused, not cut."""
+    if note is None:
+        return None
+    clean = note.strip()
+    if len(clean) > REVIEW_NOTE_MAX_CHARS:
+        raise ReviewError(
+            job_id, status, f"note is {len(clean)} characters; the limit is {REVIEW_NOTE_MAX_CHARS}"
+        )
+    return clean or None
+
+
+def _check_resume(
+    job_id: int, status: str, resume_id: str, known_resume_ids: Collection[str] | None
+) -> None:
+    if known_resume_ids is None:
+        raise ReviewError(
+            job_id, status, "the resume library couldn't be loaded; can't change the resume"
+        )
+    if resume_id not in known_resume_ids:
+        raise ReviewError(job_id, status, f"resume '{resume_id}' is not in the library")
+
+
+def _override(row: sqlite3.Row, resume_id: str) -> str | None:
+    """The value for review_resume_id: None when the choice is the bot's own resume."""
+    return None if resume_id == row["resume_id"] else resume_id

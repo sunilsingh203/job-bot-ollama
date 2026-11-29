@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| Status | **Draft**, awaiting the developer's review, then `/plan-feature review-dashboard` |
+| Status | **Implemented** 2026-11-28 (plan approved at `a97ac01`). Reviewed and remediated 2026-11-29 ([review.md](review.md)); manual checks (F-5) pending |
 | Owner | the developer |
 | Last updated | 2026-11-28 (Q-1 to Q-5 decided in chat) |
 | Branch | `feature/review-dashboard` (from `develop` at `c2cf0de`, ADR-0006) |
@@ -63,7 +63,9 @@ the bot did.
   - the chosen resume and the role track
   - the full job description (collapsed by default) and a link to the job on Indeed (`url`)
 - **BR-4: Order.** The review queue is sorted by score (highest first), then by the newest
-  decision (same as `JobStore.list_jobs(status=...)` today). *(Assumption A-1.)*
+  decision (`decided_at`), then by id. *(Assumption A-1. Clarified at planning: `list_jobs` sorts
+  by `updated_at`, which a re-scan also changes, so the dashboard uses `list_statuses`, ordered
+  by `decided_at`. `jobbot jobs` is unchanged.)*
 - **BR-5: Allowed transitions only.** Every review action is a `JobStore` method that checks the
   job's **current** status and refuses anything else (section 6). It raises a clear error, the
   dashboard shows it, and nothing changes. The UI hiding buttons isn't enough.
@@ -93,8 +95,8 @@ the bot did.
 - **BR-12: Safe next to the CLI.** The dashboard may be open while `jobbot scan` / `jobbot decide`
   run. A review write must not fail or corrupt data because of that: a short wait on a locked
   database (busy timeout), and no long-held transactions. Scanning and deciding must never
-  overwrite a review status: `upsert_listing` keeps the status, `set_description` and
-  `save_decision` only act on jobs without a description, or on `new` jobs.
+  overwrite a review status: `upsert_listing` keeps the status, `set_description` only acts on
+  jobs without a description, and `save_decision` / `mark_failed` only on `new` jobs.
 - **BR-13: Local only, no telemetry** (rule 2). The app listens on `127.0.0.1` only, and
   Streamlit's usage statistics are switched off (`browser.gatherUsageStats = false`, which
   Streamlit turns **on** by default). No external fonts, scripts or images are loaded.
@@ -237,6 +239,7 @@ functions. The plan picks which, per AC.
 | A-2 | The page refreshes from the DB after every action and on a manual "refresh". No live push. | assumption |
 | A-3 | Streamlit runs as a separate process started by `jobbot dashboard` (`streamlit run <app>` with fixed server flags). | assumption |
 | A-4 | Times are shown in local time, matching the existing `_now()` timestamps. | assumption |
+| A-5 | Clarified at implementation (2026-11-28): `mark_applied` also stores its optional note in `review_note`, and `undo_applied` clears it. The Manual tab's "Applied by hand" list comes from a new read, `JobStore.hand_applied` (applied jobs whose latest event is `mark_applied`). Bulk approve uses each job's saved (effective) resume; a resume picked in a card's selector but not saved is ignored by bulk approve, and the page says so. The bulk note applies to bulk approve and bulk reject (review F-6, 2026-11-29). **Confirmed by the developer in chat 2026-11-29** (review F-8). | implemented |
 
 ## 12. Dependencies
 - **job-store** (built): `JobStore`, the migrations runner (ADR-0003), `counts()`, `list_jobs()`.
