@@ -1,5 +1,17 @@
 # Changelog: job-store
 
+## 2026-11-29: Review remediation (review-dashboard F-3, F-6, F-9)
+- `mark_failed` only acts on a `new` job (`ReviewError` otherwise), so an overlapping `decide` run can't turn a reviewed job into `failed`. `decide_pending` counts it as `not_saved`.
+- `approve_many` takes an optional `note`.
+- A review action's `reviewed_at` is the same instant as its `job_events.created_at`.
+
+## 2026-11-28: Review methods and guards (from review-dashboard)
+- Migration `0002_review.sql`: `jobs.review_resume_id`, `review_note`, `reviewed_at` and the append-only `job_events` table. Non-destructive; schema version 2.
+- `JobStore` review methods (`approve`, `reject`, `change_resume`, `undo_review`, `mark_applied`, `undo_applied`, `approve_many`, `reject_many`) checked against `REVIEW_TRANSITIONS`, raising `ReviewError`. New reads: `list_statuses`, `reviewed`, `hand_applied`, `history`.
+- Guards: `save_decision` only acts on `new` jobs and `set_description` only on jobs without a description (`ReviewError` otherwise). `decide_pending` skips such a job as `not_saved`.
+- Explicit busy timeout `BUSY_TIMEOUT_S` (5 s). `jobbot jobs` colours the new statuses.
+- Spec: section 3, section 6 (T-12, enforcement) and open question 5 updated. Details: `features/review-dashboard/`.
+
 ## 2026-11-28: Review remediation (llm-timeout-stops-run)
 - A timeout stop now prints `Stopped - LLM timed out: ...`. Ollama-down stops still print `Stopped - LLM unavailable: ...`. The label change was approved by the developer in chat.
 - Tests: `scan --decide` timeout stop and the unavailable-label regression; LLM test helpers moved to `tests/llm_fakes.py`.

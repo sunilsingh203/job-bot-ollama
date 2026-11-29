@@ -47,7 +47,7 @@ In scope:
 Out of scope:
 - How the decision is made (rule filters, company type, LLM prompt, resume selection): the resume-matcher capability (`src/jobbot/matcher/`).
 - Writing `data/decisions.jsonl` (done by `Matcher._log`, not by the store).
-- Statuses after review (`approved`, `rejected`, `filling`, `ready_to_submit`, `applied`): **planned** for Steps 3–4. They are listed in the `db.py` docstring only; no code sets them.
+- Review statuses (`approved`, `rejected`, and `applied` for manual jobs) and the review methods, `job_events` table and `0002_review.sql`: specified by the **review-dashboard** capability (`features/review-dashboard/specification.md`, section 6), built 2026-11-28. `filling` / `ready_to_submit` (and `applied` set by the filler) are **planned** for Step 4.
 - Multi-user access, a server database, remote sync, backups.
 - Migration mechanics: owned by `changes/sql-migrations/` (ADR-0003).
 
@@ -116,8 +116,8 @@ Constraints and indexes:
 ## 6. States and transitions
 
 Statuses: `new`, `filtered_out`, `skipped`, `pending_review`, `manual`, `duplicate`, `failed`
-(implemented); `approved`, `rejected`, `filling`, `ready_to_submit`, `applied` (**planned**,
-not implemented).
+(implemented); `approved`, `rejected`, `applied` (implemented by review-dashboard, see its
+spec section 6); `filling`, `ready_to_submit` (**planned**, not implemented).
 
 | # | From | To | Trigger | Implemented? | Where |
 |---|---|---|---|---|---|
@@ -132,14 +132,15 @@ not implemented).
 | T-9 | `failed` | `new` | `reset_failed` (`jobbot decide --retry-failed`) | Yes | `db.py:185-192` |
 | T-10 | `new` | `new` | `LLMUnavailable`, including a timeout (`LLMTimeout`): run aborted, job untouched | Yes | `pipeline.py:44-46` |
 | T-11 | any | same | `upsert_listing` of an existing job | Yes | `db.py:100-108` |
-| T-12 | `pending_review` | `approved` / `rejected` | User review in the dashboard | **Planned** (Step 3) | — |
+| T-12 | `pending_review` | `approved` / `rejected` (and back by undo; `manual` <-> `applied` by hand) | User review in the dashboard | Yes (2026-11-28) | `db.py` `REVIEW_TRANSITIONS`; review-dashboard spec T-1..T-5b |
 | T-13 | `approved` | `filling` -> `ready_to_submit` | Form filler fills and stops before Submit | **Planned** (Step 4) | — |
 | T-14 | `ready_to_submit` | `applied` | The user clicks Submit; the bot detects confirmation | **Planned** (Step 4) | — |
 
-Transition enforcement: **none in code or DB.** Write methods do not check the current status
-(e.g. `save_decision` works on a job in any status; `set_description` sets `new`/`duplicate`
-regardless of the previous status). The transitions above hold because of how callers use the store
-(`needs_description` gates `set_description`; `to_decide` gates `save_decision`/`mark_failed`).
+Transition enforcement (since 2026-11-28, review-dashboard BR-12): `save_decision` and
+`mark_failed` (since 2026-11-29, review F-3) only update a job whose status is `new`, and `set_description` only a job whose `description` is NULL. Otherwise
+they raise `ReviewError` and change nothing, so a re-scan or `decide` can't overwrite a reviewed
+job. `decide_pending` counts such a job as `not_saved` and continues. The review transitions are
+enforced by `REVIEW_TRANSITIONS`. `reset_failed` only touches `failed` jobs (its `WHERE`). There is still no CHECK constraint on `status`.
 
 ## 7. Permissions & data scope
 
@@ -242,7 +243,7 @@ Inconsistencies with CLAUDE.md / docs:
 2. ~~**Timeouts count as per-job failures.**~~ **Resolved 2026-11-27** by changes/llm-timeout-stops-run: an Ollama timeout now raises `LLMTimeout` (an `LLMUnavailable`) and stops the run on the first timeout (BR-9, T-10, AC-11). `llm.timeout_s` keeps its 600 s default. Jobs that became `failed` through a timeout in earlier runs stay `failed` until `jobbot decide --retry-failed`. A job that always times out would stop every run at the same place; this risk was accepted by the developer (revisit only if seen).
 3. **"Already applied" filter.** The CLAUDE.md pipeline lists "already applied" as a rule filter, but there is no `applied` status yet and the filters don't query the DB. This depends on Step 4.
 4. **Duplicate semantics.** A duplicate is any other row with an identical description hash, whatever its status or platform. Effects: (a) the same posting relisted under a new job key is never decided again, even when the original was `failed` or `filtered_out` for a reason that no longer applies; (b) the same JD for several locations keeps only the first location; (c) `reset_failed` does not re-check duplicates. Confirm.
-5. **No transition guards and no CHECK constraint on `status`.** Invalid states are possible through direct calls (e.g. `set_description` on a decided job would reset it to `new`). Planned statuses will need guards (e.g. only `pending_review` -> `approved`), especially for the approve-before-submit flow.
+5. ~~**No transition guards.**~~ **Mostly resolved 2026-11-28** by review-dashboard: guards on `save_decision` / `set_description` and the review transitions (see section 6). `mark_failed` guarded 2026-11-29 (review-dashboard F-3). Still open: no CHECK constraint on `status`.
 6. **Existing jobs are only partly refreshed on upsert.** Title, company, location, snippet, `remote`, `posted_at` and `search_name` keep their first-seen values.
 7. **Timestamps are naive local time** (`datetime.now()`), while `posted_at` is a UTC date.
 8. **`jobbot show`** prints `easy apply: False` when `easy_apply` is NULL (unknown), while `jobbot jobs` prints `?`.

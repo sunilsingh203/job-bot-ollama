@@ -329,7 +329,7 @@ Work is complete only when:
 | `resume-matcher` | Built (step 1) | `features/resume-matcher/` |
 | `indeed-scanner` | Built (step 2) | `features/indeed-scanner/` |
 | `job-store` | Built (step 2) | `features/job-store/` |
-| `review-dashboard` | Planned (step 3) | none yet: start with `/define-feature review-dashboard` |
+| `review-dashboard` | Built (step 3), reviewed + remediated 2026-11-29 | `features/review-dashboard/` |
 | `form-filler` | Planned (step 4) | none yet: start with `/define-feature form-filler` |
 
 ---

@@ -29,3 +29,7 @@ scan:
   delay_min_s: 2.5            # random pause between clicks / page loads
   delay_max_s: 6.0
   max_new_jobs_per_run: 80    # cap on new job descriptions fetched per `jobbot scan`
+
+dashboard:
+  port: 8501                  # `jobbot dashboard` serves on http://127.0.0.1:<port> (local only)
+  list_limit: 200             # max rows shown per dashboard tab

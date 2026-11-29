@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 from typing import Annotated
 
@@ -20,6 +21,8 @@ from jobbot.browser import (
     wait_for_human,
 )
 from jobbot.config import (
+    DASHBOARD_PORT_MAX,
+    DASHBOARD_PORT_MIN,
     PROJECT_ROOT,
     ConfigError,
     Settings,
@@ -29,6 +32,7 @@ from jobbot.config import (
     load_settings,
     read_yaml,
 )
+from jobbot.dashboard.launch import port_in_use, streamlit_command, streamlit_env
 from jobbot.db import JobStore, row_decision
 from jobbot.llm.client import LLMError, OllamaClient
 from jobbot.matcher.decide import Matcher
@@ -253,6 +257,10 @@ STATUS_COLORS = {
     "duplicate": "dim",
     "failed": "yellow",
     "new": "white",
+    "not_saved": "yellow",
+    "approved": "green",
+    "rejected": "red",
+    "applied": "blue",
 }
 
 
@@ -480,6 +488,40 @@ def show(job_id: Annotated[int, typer.Argument(help="Job id from `jobbot jobs`."
         lines.append(f"[yellow]error:[/] {escape(row['error'])}")
     console.print(Panel("\n".join(lines), title=f"job #{job_id}", expand=False))
     console.print(escape(row["description"] or "(no description yet)"), highlight=False)
+
+
+# ---------------------------------------------------------------- review dashboard
+
+
+@app.command()
+def dashboard(
+    port: Annotated[
+        int | None,
+        typer.Option(
+            min=DASHBOARD_PORT_MIN,
+            max=DASHBOARD_PORT_MAX,
+            help="Port on 127.0.0.1 (default: dashboard.port, 8501).",
+        ),
+    ] = None,
+) -> None:
+    """Open the local review page (approve / reject / change resume). No LLM, no browser."""
+    try:
+        settings = load_settings()
+    except ConfigError as e:
+        _fail(str(e))
+    if port is None:
+        port = settings.dashboard.port
+    if port_in_use(port):
+        _fail(
+            f"port {port} is already in use. Is the dashboard already running? "
+            f"Try --port {port + 1}."
+        )
+    console.print(f"Review dashboard: http://127.0.0.1:{port} (Ctrl+C to stop)")
+    try:
+        result = subprocess.run(streamlit_command(port), env=streamlit_env(os.environ))
+    except KeyboardInterrupt:
+        raise typer.Exit(0) from None
+    raise typer.Exit(result.returncode)
 
 
 if __name__ == "__main__":

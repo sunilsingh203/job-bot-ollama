@@ -15,7 +15,7 @@ threat model. Short agent rules: `.claude/rules/safety.md`.
 | Resumes | `resumes/` | Personal data (name, contact details, history) |
 | Candidate facts | `profile.yaml` | Personal data: location, CTC, notice period, form answers |
 | Indeed session | `browser_profile/` | Effectively a credential: cookies for the user's Indeed account |
-| Job data and decisions | `data/jobs.db`, `data/decisions.jsonl` | Job search history |
+| Job data and decisions | `data/jobs.db` (incl. the `job_events` review history), `data/decisions.jsonl` | Job search history |
 | Resume summaries | `data/resume_profiles.json` | Derived from resumes |
 | Failure snapshots | `data/screenshots/` (PNG + page HTML) | Can hold the signed-in name/email and session tokens (HTML), and personal data on forms. Local, gitignored, newest `browser.screenshots_keep` (50) kept |
 | Local settings | `config/settings.yaml` | Personal tuning; may name blacklisted companies |
@@ -31,12 +31,14 @@ threat model. Short agent rules: `.claude/rules/safety.md`.
 | T-5 | Login automation or credential storage | Never script the Indeed login, never store passwords. `jobbot login` only opens the window; the user signs in by hand |
 | T-6 | Bypassing bot checks | Never try to bypass CAPTCHAs or Cloudflare. Detect them (`is_challenge`, `is_signin` in `parse.py`), pause and wait for the user (`browser.wait_for_human`). After a timeout the item is skipped (T-4), but the bot still never interacts with the check, and every later check waits for the user again. The failure snapshot only reads the page (`screenshot`, `content`) |
 | T-7 | False facts on an application form | Answers come from `profile.yaml`. An LLM-written answer to an unknown question is marked **LLM-generated** so the user checks it before Submit |
-| T-8 | Prompt injection from job descriptions | A JD is untrusted text placed in the prompt as data. The LLM can only return JSON that matches the schema; `role_track` and `resume_id` are enums built from `resumes.yaml`. Code post-checks the result (score threshold, `select_resume`). The LLM never triggers actions directly: an "apply" only queues the job for human review |
+| T-8 | Prompt injection from job descriptions | A JD is untrusted text placed in the prompt as data. The LLM can only return JSON that matches the schema; `role_track` and `resume_id` are enums built from `resumes.yaml`. Code post-checks the result (score threshold, `select_resume`). The LLM never triggers actions directly: an "apply" only queues the job for human review. The dashboard shows the LLM's `reason` as plain text only (see T-15) |
 | T-9 | Malformed or hostile scraped HTML/JSON | Parsing is pure and defensive (`parse.py`), with a DOM fallback. At the scanner's failure points a PNG + HTML snapshot is saved to `data/screenshots/` (`browser.save_snapshot`) and the path is printed, rather than guessing. A page-load error stops the scan. Scraped values are stored as text. The scraped job key is sanitised to `[A-Za-z0-9]{0,32}` before it goes into a snapshot file name, and the resolved path is checked to stay inside the folder |
 | T-10 | SQL injection via scraped strings | All queries use `sqlite3` parameters. Never format scraped or user values into SQL |
 | T-11 | Bad LLM output treated as truth | `OllamaClient.chat_json` validates with pydantic, retries once, then raises; the job is marked `failed`. Never guess |
-| T-12 | Ollama or the dashboard reachable from the network | Ollama is used at `localhost:11434`. Don't expose it on `0.0.0.0`. The planned Streamlit dashboard must bind to `localhost` |
+| T-12 | Ollama or the dashboard reachable from the network | Ollama is used at `localhost:11434`. Don't expose it on `0.0.0.0`. `jobbot dashboard` starts Streamlit with `--server.address 127.0.0.1` (plus the `STREAMLIT_SERVER_ADDRESS` env var) and `--browser.gatherUsageStats false` (plus `STREAMLIT_BROWSER_GATHER_USAGE_STATS=false`; Streamlit's default is on), headless, minimal toolbar. Tested in `tests/test_dashboard_launch.py`. Checked live on 2026-11-28 (Streamlit 1.67.0): it listens on 127.0.0.1 only, and every request from the page went to 127.0.0.1. Repeat the DevTools network check after a Streamlit upgrade |
 | T-13 | Path tricks from config | Resume ids are validated (lowercase letters, digits, `_`, `-`). Resume files are joined to `resumes/` (`ResumeLibrary.path_of`) but not yet checked to stay inside it; low risk because only the user writes `resumes.yaml`. Never build file paths from scraped or LLM text |
+| T-15 | Untrusted text rendered as Markdown/HTML in the dashboard (remote images leak that the page was opened; fake links) | Job titles, companies, descriptions and LLM reasons are shown with `st.text` / `st.dataframe` (plain text). Where Streamlit renders Markdown (widget labels, alert boxes) the text goes through `view.md_escape`. No `unsafe_allow_html`, `st.html`, `st.markdown` or `st.write` in `dashboard/` (a test greps for them). The only link is the job's own URL, and only if it is `https://indeed.com` or a subdomain with a plain host (no backslash, `%`, `@` or whitespace; `view.safe_indeed_url`); otherwise it is shown as plain text |
+| T-16 | A job approved or applied without the user, or a review silently overwritten | `approved` is set only by `JobStore.approve` / `approve_many`, called from a dashboard button. Every review transition is checked in `JobStore` (`REVIEW_TRANSITIONS`), not only in the UI. `save_decision` / `mark_failed` / `set_description` can't overwrite a reviewed job (a re-scan or `decide` running next to the dashboard). Every review action is recorded in `job_events` |
 | T-14 | Personal data in logs | `decisions.jsonl` stores job fields and the decision, not resume text or `profile.yaml`. Don't log profile values, cookies or page HTML outside `data/`. The scan output prints only snapshot file paths and the first line of an error, never page content. Never paste snapshots into issues, docs, chat or fixtures without scrubbing |
 
 ## Blueprint security items that don't apply
@@ -46,7 +48,7 @@ threat model. Short agent rules: `.claude/rules/safety.md`.
 | Backend-enforced authorization, user/role/permission model | One local user, no server, no roles |
 | Data scope by branch/tenant/owner | One user's own data on their own machine |
 | Actor identity from the session | No sessions; the one local user is the actor |
-| Server-side sessions, HttpOnly/Secure/SameSite cookies, CSRF, CORS | We run no web server with sessions. Streamlit (planned) is local-only. The Indeed session is Chrome's, kept in `browser_profile/` and never read by our code |
+| Server-side sessions, HttpOnly/Secure/SameSite cookies, CSRF, CORS | We run no web server with sessions. The Streamlit dashboard is local-only (127.0.0.1) and has no login. Any local process can reach it, the same as it can read `data/jobs.db`. The Indeed session is Chrome's, kept in `browser_profile/` and never read by our code |
 | Safe API error model | No API. CLI errors should be clear and must not print personal data |
 
 ## Approval flow (maker-checker, adapted)
@@ -54,12 +56,13 @@ threat model. Short agent rules: `.claude/rules/safety.md`.
 The bot is the "maker", the user is the "checker":
 
 1. `decide` proposes: `pending_review` (Easily apply) or `manual` (external apply).
-2. The user approves, rejects or changes the resume in the dashboard (planned).
+2. The user approves, rejects or changes the resume in the dashboard (`jobbot dashboard`, built). `manual` jobs are applied by hand and marked `applied` there.
 3. The bot fills only `approved` jobs and stops at `ready_to_submit`.
 4. The user clicks Submit. The bot only detects the confirmation and records `applied`.
 
-Status changes are made through `JobStore` (`db.py`). When the review and fill steps are built,
-the allowed transitions must be checked there, not only hidden in the UI.
+Status changes are made through `JobStore` (`db.py`). The review transitions are checked there
+(`REVIEW_TRANSITIONS`, `ReviewError`), not only hidden in the UI. The fill step must do the same
+when it is built, and set `filling`, which ends undo for that job.
 
 ## When in doubt
 

@@ -38,28 +38,6 @@ Entry format:
 
 ---
 
-## M-002: Code paths shipped without tests
-- **Mistake:** 36 acceptance criteria across the 3 built capabilities have no automated test, for example:
-  - the CLI commands and `decide --limit`
-  - LLM client retry/timeout
-  - `wait_for_human`, pacing and the per-run cap
-- **Why it matters:** regressions in the paths that protect the account (pacing, challenge waits) would go unnoticed.
-- **How to avoid:** every new branch, CLI flag or error path gets a test in the same change. Use
-  a fake LLM client or page object instead of skipping the test. The implementation plan maps each AC to a test.
-- **Evidence:** AC tables in `features/{resume-matcher,indeed-scanner,job-store}/specification.md`.
-- **Seen:** 2× (last 2026-11-28: llm-timeout-stops-run shipped `scan --decide` untested, review F-3) · **Clean streak:** 1/3 (2026-11-28: remediation added a test for every fix)
-
-## M-003: Error type picked without thinking about the effect on the whole run
-- **Mistake:** an Ollama timeout raises `LLMError` (per-job), not `LLMUnavailable` (stop the run).
-  A stuck model then marks every job `failed`, one by one, after up to 600 s each.
-- **Why it matters:** a decide run wastes hours, and every job has to be re-queued.
-- **How to avoid:** for each exception, decide whether it should stop the run or skip one item,
-  write that choice down in the spec, and test both cases.
-- **Evidence:** `src/jobbot/llm/client.py`; resume-matcher OQ-3; job-store Open questions. The
-  timeout case was fixed on 2026-11-27 (`LLMTimeout`) and is guarded by `tests/test_llm_client.py`
-  and `tests/test_db_pipeline.py::test_decide_pending_stops_on_timeout`; new exception types are not.
-- **Seen:** 1× (last 2026-11-26) · **Clean streak:** 2/3 (2026-11-27: llm-timeout-stops-run; 2026-11-28: failure-screenshots, stop vs skip per failure point, tested both ways)
-
 ## M-004: Hard-coded numbers and counters that disagree with config or docs
 - **Mistake:**
   - the scanner steps result pages by 10, while `searches.yaml` says about 15 jobs per page
@@ -68,11 +46,25 @@ Entry format:
 - **How to avoid:** read limits from config or a named constant. Make the variable you check
   count exactly what the setting's name says. Add a test that checks the limit.
 - **Evidence:** `src/jobbot/platforms/indeed/scanner.py`; indeed-scanner Open questions.
-- **Seen:** 1× (last 2026-11-26) · **Clean streak:** 1/3 (2026-11-28: failure-screenshots, keep count from `browser.screenshots_keep`, guard limit a named constant, both tested)
+- **Seen:** 2× (last 2026-11-29: review-dashboard remediation copied the port bounds 1024/65535 into `cli.py`; caught by Claude, moved to `config.DASHBOARD_PORT_MIN/MAX`) · **Clean streak:** 0/3
 
 ## M-005: Wrote files before creating the work's branch
 - **Mistake:** started a docs change by writing `templates/feature-readme.md` on `develop`, then created `docs/developer-readme`. ADR-0006 says to branch before the first file.
 - **Why it matters:** work done on `develop` or `main` by accident can end up committed there without a PR, or mixed with other work.
 - **How to avoid:** the first tool call of any new Lane A/B/C (or docs) piece of work is the branch step: `git status`, fetch, update `develop`, `git switch -c <branch>`. Only then write files.
 - **Evidence:** 2026-11-28, the developer-README workflow change (caught by Claude; the file was untracked and moved to the branch).
-- **Seen:** 1× (last 2026-11-28) · **Clean streak:** 0/3
+- **Seen:** 1× (last 2026-11-28) · **Clean streak:** 1/3 (2026-11-28: review-dashboard, branch created before the README/spec)
+
+## M-006: URL/host checks done by string suffix on a parsed hostname
+- **Mistake:** `safe_indeed_url` accepted `https://evil.com\.indeed.com/x`: `urlsplit` keeps the `\` in the hostname, the `.indeed.com` suffix matched, but browsers read `\` as `/` and open `evil.com`.
+- **Why it matters:** the only clickable link on the review page could send the developer to a site that isn't Indeed (BR-14).
+- **How to avoid:** allow-list the whole netloc with a strict pattern (`^[a-z0-9.-]+(:\d+)?$`), reject `\`, whitespace and `%` in the host, then check the suffix. Test backslash, `%2f`, userinfo and look-alike hosts.
+- **Evidence:** `src/jobbot/dashboard/view.py:50-65`; review-dashboard review F-1 (2026-11-29).
+- **Seen:** 1× (last 2026-11-29) · **Clean streak:** 0/3
+
+## M-007: A data rule guarded on some write paths but not all
+- **Mistake:** BR-12 ("scan/decide never overwrite a review status") got guards on `save_decision` and `set_description`, but `mark_failed` (also called by `decide_pending`) still updates `WHERE id = ?` with no status check.
+- **Why it matters:** overlapping decide runs can turn a job the developer approved into `failed`, losing the review.
+- **How to avoid:** when adding a rule about who may change a column, grep every `UPDATE jobs` in `db.py`, list each one in the plan with its guard (or why none is needed), and test each.
+- **Evidence:** `src/jobbot/db.py:327-332`; review-dashboard review F-3 (2026-11-29).
+- **Seen:** 1× (last 2026-11-29) · **Clean streak:** 0/3

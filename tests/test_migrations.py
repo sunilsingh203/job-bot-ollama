@@ -102,6 +102,8 @@ def test_db_module_has_no_inline_ddl():
     source = inspect.getsource(db).upper()
     assert "CREATE TABLE" not in source
     assert "CREATE INDEX" not in source
+    assert "ALTER TABLE" not in source
+    assert "DROP TABLE" not in source
 
 
 def test_schema_version_is_latest_migration():
@@ -113,7 +115,9 @@ def test_schema_version_is_latest_migration():
 def test_init_migration_matches_legacy_schema(tmp_path):
     legacy = tmp_path / "legacy.db"
     legacy_db(legacy, version=1, rows=0)
-    JobStore(tmp_path / "new.db").close()
+    conn = sqlite3.connect(tmp_path / "new.db")
+    assert migrate(conn, load_migrations()[:1]) == 1  # only 0001_init
+    conn.close()
     assert schema(tmp_path / "new.db") == schema(legacy)
 
 
@@ -160,11 +164,72 @@ def test_existing_v1_db_keeps_rows_and_is_not_remigrated(tmp_path, monkeypatch):
 def test_existing_v1_db_opens_with_real_migrations(tmp_path):
     path = tmp_path / "jobs.db"
     legacy_db(path, version=1)
-    before = schema(path)
+    before = {(t, n) for t, n, _, _ in schema(path)}
+    rows_before = _job_rows(path)
     with JobStore(path) as store:
         assert store.counts() == {"pending_review": 2}
-    assert schema(path) == before
-    assert user_version(path) == SCHEMA_VERSION
+        for row in store.list_statuses(["pending_review"]):
+            assert row["review_resume_id"] is None
+            assert row["review_note"] is None
+            assert row["reviewed_at"] is None
+    after = {(t, n) for t, n, _, _ in schema(path)}
+    assert before <= after  # every v1 object is kept
+    assert after - before == REVIEW_OBJECTS
+    assert _job_rows(path, columns=V1_COLUMNS) == rows_before  # no data changed
+    assert user_version(path) == SCHEMA_VERSION == 2
+
+
+# Objects added by 0002_review.sql.
+REVIEW_OBJECTS = {
+    ("table", "job_events"),
+    ("index", "idx_job_events_job"),
+    ("index", "idx_job_events_created"),
+}
+V1_COLUMNS = "id, platform, job_key, title, status, first_seen_at, updated_at"
+
+
+def _job_rows(path: Path, columns: str = V1_COLUMNS) -> list[tuple]:
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute(f"SELECT {columns} FROM jobs ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+
+def _columns(path: Path, table: str) -> list[str]:
+    conn = sqlite3.connect(path)
+    try:
+        return [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+    finally:
+        conn.close()
+
+
+def test_fresh_db_has_review_columns_and_events_table(tmp_path):
+    path = tmp_path / "jobs.db"
+    JobStore(path).close()
+    assert {"review_resume_id", "review_note", "reviewed_at"} <= set(_columns(path, "jobs"))
+    assert _columns(path, "job_events") == [
+        "id",
+        "job_id",
+        "action",
+        "from_status",
+        "to_status",
+        "resume_id",
+        "note",
+        "created_at",
+    ]
+    names = {(t, n) for t, n, _, _ in schema(path)}
+    assert REVIEW_OBJECTS <= names
+
+
+def test_review_migration_is_non_destructive():
+    sql = load_migrations()[1]
+    assert sql.name == "0002_review.sql"
+    code = "\n".join(
+        line for line in sql.sql.upper().splitlines() if not line.lstrip().startswith("--")
+    )
+    for word in ("DROP", "UPDATE", "DELETE", "RENAME", "BEGIN", "COMMIT", "VACUUM", "PRAGMA"):
+        assert word not in code
 
 
 def test_pre_versioning_db_opens(tmp_path):

@@ -1,9 +1,9 @@
 import pytest
 
-from jobbot.db import JobStore, row_to_job, status_for
+from jobbot.db import JobStore, ReviewError, row_to_job, status_for
 from jobbot.llm.client import LLMError, LLMUnavailable
 from jobbot.models import Decision, Job
-from jobbot.pipeline import decide_pending
+from jobbot.pipeline import NOT_SAVED, decide_pending
 
 
 def listing(jk: str, easy: bool = True, title: str = "Java Developer") -> Job:
@@ -161,3 +161,93 @@ def test_decide_pending_marks_failed_on_client_invalid_json(store, invalid_json_
 def test_jobs_without_description_are_not_decided(store):
     store.upsert_listing(listing("a"), snippet=None, search_name="x")
     assert store.to_decide() == []
+
+
+# ------------------------------------------------------------------ BR-12 guards (review-dashboard)
+
+
+def test_save_decision_refuses_non_new_job(store):
+    _seed(store, ["a"])
+    job_id = store.get_by_key("indeed", "a")["id"]
+    apply = Decision(decision="apply", stage="llm", reason="good", resume_id="r1", score=80)
+    assert store.save_decision(job_id, apply) == "pending_review"
+    before = tuple(store.get(job_id))
+    skip = Decision(decision="skip", stage="llm", reason="changed my mind")
+    with pytest.raises(ReviewError, match="is now `pending_review`; not saved") as info:
+        store.save_decision(job_id, skip)
+    assert info.value.status == "pending_review"
+    assert tuple(store.get(job_id)) == before
+    with pytest.raises(KeyError):
+        store.save_decision(999, skip)
+
+
+def test_set_description_refuses_when_present(store):
+    _seed(store, ["a"])
+    job_id = store.get_by_key("indeed", "a")["id"]
+    before = tuple(store.get(job_id))
+    with pytest.raises(ReviewError, match="already has a description"):
+        store.set_description(job_id, "Another JD")
+    assert tuple(store.get(job_id)) == before
+
+
+def test_decide_pending_skips_job_whose_status_changed(store, tmp_path):
+    _seed(store, ["a", "b", "c"])
+    apply = Decision(decision="apply", stage="llm", reason="good", resume_id="r1", score=80)
+    skip = Decision(decision="skip", stage="llm", reason="other run")
+
+    class OtherRunMeanwhile(FakeMatcher):
+        def decide(self, job):
+            if job.job_key == "b":  # another process decides b while the LLM is thinking
+                with JobStore(store.path) as other:
+                    other.save_decision(other.get_by_key("indeed", "b")["id"], skip)
+            return super().decide(job)
+
+    matcher = OtherRunMeanwhile({"a": apply, "b": apply, "c": apply})
+    reported = []
+    stats = decide_pending(
+        store, matcher, on_decision=lambda i, n, job, d, s: reported.append((job.job_key, s))
+    )
+    assert matcher.calls == ["a", "b", "c"]  # skipped b, did not stop
+    assert stats.decided == 2 and stats.failed == 0 and stats.aborted is None
+    assert stats.by_status == {"pending_review": 2, NOT_SAVED: 1}
+    assert reported == [("a", "pending_review"), ("b", NOT_SAVED), ("c", "pending_review")]
+    b = store.get_by_key("indeed", "b")
+    assert b["status"] == "skipped" and b["reason"] == "other run"  # kept as the other run set it
+
+
+def test_mark_failed_refuses_non_new_job(store):
+    """Review F-3: a slow decide run must not turn a decided/reviewed job into 'failed'."""
+    _seed(store, ["a"])
+    job_id = store.get_by_key("indeed", "a")["id"]
+    apply = Decision(decision="apply", stage="llm", reason="good", resume_id="r1", score=80)
+    store.save_decision(job_id, apply)
+    before = tuple(store.get(job_id))
+    with pytest.raises(ReviewError, match="is now `pending_review`; not marked failed") as info:
+        store.mark_failed(job_id, "bad json")
+    assert info.value.status == "pending_review"
+    assert tuple(store.get(job_id)) == before
+    with pytest.raises(ReviewError, match="is now `None`"):
+        store.mark_failed(999, "bad json")
+
+
+def test_decide_pending_bad_answer_for_job_saved_elsewhere_is_not_saved(store):
+    _seed(store, ["a", "b"])
+    apply = Decision(decision="apply", stage="llm", reason="good", resume_id="r1", score=80)
+
+    class OtherRunMeanwhile(FakeMatcher):
+        def decide(self, job):
+            if job.job_key == "a":  # another run decides a, then this run's LLM answer is bad
+                with JobStore(store.path) as other:
+                    other.save_decision(other.get_by_key("indeed", "a")["id"], apply)
+            return super().decide(job)
+
+    matcher = OtherRunMeanwhile({"a": LLMError("bad json"), "b": apply})
+    reported = []
+    stats = decide_pending(
+        store, matcher, on_decision=lambda i, n, job, d, s: reported.append((job.job_key, s))
+    )
+    assert matcher.calls == ["a", "b"]  # skipped a, did not stop
+    assert stats.failed == 0 and stats.decided == 1 and stats.aborted is None
+    assert stats.by_status == {NOT_SAVED: 1, "pending_review": 1}
+    assert reported == [("a", NOT_SAVED), ("b", "pending_review")]
+    assert store.get_by_key("indeed", "a")["status"] == "pending_review"  # kept, not 'failed'
