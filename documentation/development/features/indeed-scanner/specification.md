@@ -7,7 +7,8 @@ store every listing in the job store, and read each job's full description.
 Pipeline position: `SCAN` (this capability) -> `FILTER` / `DECIDE` (resume-matcher, via job-store).
 
 All file:line references are to commit `c3677ba`, except where a rule was added or changed by
-[`changes/failure-screenshots`](changes/failure-screenshots/change-definition.md) (built 2026-11-28);
+[`changes/failure-screenshots`](changes/failure-screenshots/change-definition.md) (built 2026-11-28)
+or [`changes/google-sign-in`](changes/google-sign-in/change-definition.md) (built 2026-11-29);
 those rows name the function instead.
 
 ---
@@ -46,7 +47,7 @@ In scope:
 - Reading the full job description for every stored job that has none yet (side pane, or a full `/viewjob` page as a fallback).
 - Detecting Cloudflare challenges and sign-in pages, and waiting for the human to resolve them (with a timeout).
 - Random, human-like pacing and a per-run cap on descriptions read.
-- `jobbot login`: open the profile so the user can sign in by hand once, and check the sign-in state through Indeed's own `loggedIn` flag.
+- `jobbot login`: check the sign-in state through Indeed's own `loggedIn` flag (Playwright window); when signed out, start a **plain, non-automated** Chrome on the same profile so the user can sign in by hand once (Google or email + one-time code), wait for the user to close it, then check again (changed 2026-11-29 by `changes/google-sign-in`, ADR-0008).
 - `jobbot scan` CLI options: `--search/-s` (subset of searches), `--pages` (override `max_pages`), `--decide` (run the decide step afterwards).
 - Saving a local failure snapshot (PNG + HTML) to `data/screenshots/` at six failure points (BR-13).
 
@@ -64,7 +65,7 @@ Out of scope (not implemented, or owned by other capabilities):
 | ID | Rule | Where |
 |---|---|---|
 | BR-1 | The browser is always headed (`headless=False`) and uses a dedicated persistent profile directory (`browser.profile_dir`, default `browser_profile/`). | `src/jobbot/browser.py:35-40`, `src/jobbot/config.py:57-62` |
-| BR-2 | The bot never types credentials or scripts a login. `jobbot login` only opens the sign-in page and waits for the user. | `src/jobbot/cli.py:261-307` |
+| BR-2 | (Amended 2026-11-29 by `google-sign-in`, BR-C1.) The bot never types credentials, scripts a login or stores passwords. The sign-in happens in a plain Chrome window that jobbot only **starts**. jobbot has no automation connection to it: no Playwright, no DevTools/remote-debugging port, no extension, no input events. | `cli.login`, `browser.start_plain_chrome` |
 | BR-3 | When a Cloudflare challenge or a sign-in page is detected, the bot stops acting, prints a message, brings the window to the front, and polls every 2 s until the user resolves it, for up to `browser.human_wait_timeout_s` (default 300 s). **On a timeout** (changed 2026-11-27 by the developer's decision OQ-4 of `failure-screenshots`; before, every timeout stopped the scan): a `human_timeout` snapshot is saved, `! still blocked after Ns - skipped this page` (or `job`) is printed, and the item is skipped. On a results page, that search's paging stops and the scan moves to the next search (A-8). In the description reader, that job is skipped (NULL description, retried next scan). The bot never interacts with the check, and every later check waits for the human again. **Stops instead:** if the window was closed (no snapshot), or on the 2nd timeout in a row (BR-14). **In practice** (review F-2, 2026-11-28): after a job-level timeout the window still shows the check, so the next job finds no card (no click, no request), waits again and trips the guard. While a check stays up, a job-level skip therefore ends the scan after about 2 × `human_wait_timeout_s`. | `browser.wait_for_human`, `scanner._check_blockers`, `scanner._skip_after_human_timeout` |
 | BR-4 | Search results are parsed from the embedded JSON `window.mosaic.providerData["mosaic-provider-jobcards"]` -> `metaData.mosaicProviderJobCardsModel.results[]`. If the JSON is missing, has no `results` list or cannot be decoded, the DOM fallback (`a[data-jk]` cards) is used. | `parse.py:49-54`, `parse.py:79-90` |
 | BR-5 | A job's identity is `(platform="indeed", job_key=jk)`. Listings are de-duplicated within a page by job key and across runs by the job store's unique key. | `parse.py:144-151`, `db.py:49` |
@@ -77,6 +78,14 @@ Out of scope (not implemented, or owned by other capabilities):
 | BR-12 | Progress is durable: every upsert and description write is committed immediately, so an interrupted scan (timeout, Ctrl+C) keeps what it stored. | `db.py` (commit after each write), `cli.py:336-341` |
 | BR-13 | **Failure snapshots.** At six failure points the scanner saves `data/screenshots/<YYYYMMDD-HHMMSS-mmm>_<reason>[_<jobkey>].png` and `.html` (local time; full-page PNG with a 10 s timeout; HTML as UTF-8) and prints `screenshot: <path> (+ .html)`. Reasons: `goto_error` (results page failed to load: **the scan stops**), `no_cards` (only on a search's first page, or on the results reload inside the description retry; a later empty page is the end of results), `dom_fallback` (once per run; the summary gains a line), `json_empty` (the job JSON lists no jobs although cards are shown: `! job JSON lists no jobs although cards are shown - skipped this page`; same first-page / retry-reload rule as `no_cards`; the cards are **not** read, because they may be recommendations rather than results, and that search's paging stops; added 2026-11-28, review F-1), `no_description` (once per job, after both attempts; key part = the sanitised job key, `[A-Za-z0-9]` only, at most 32 chars), `human_timeout` (BR-3). The snapshot only reads the page (`is_closed`, `screenshot`, `content`), never navigates or clicks, and never raises: any error becomes one `! could not save screenshot: ...` line and the scan carries on as if it had worked. After each save only the newest `browser.screenshots_keep` (default 50, min 1) sets are kept; other files in the folder are left alone. | `browser.save_snapshot`, `browser.prune_snapshots`, `scanner._snapshot` |
 | BR-14 | **Guard:** `HUMAN_TIMEOUTS_IN_A_ROW_LIMIT = 2` human-wait timeouts in a row (no blocker check passed and no description was read in between) stop the scan with `HumanActionTimeout` after the snapshot, to protect the account (OQ-5, accepted 2026-11-27). | `scanner._skip_after_human_timeout`, `scanner._handle_blockers` |
+| BR-15 | (BR-C2) **No hiding of automation.** No flags, patches or libraries that hide automation, anywhere (for example disabling Blink's automation-controlled feature, dropping Playwright's default arguments, user-agent overrides). `open_browser` and the Playwright launch used by `scan` and the login checks stay exactly as they are (AC-17). Guarded by `tests/test_plain_chrome.py::test_no_stealth_in_src` and `::test_open_browser_launch_args_unchanged`. | `browser.open_browser` |
+| BR-16 | (BR-C3) **Finding Chrome.** If `browser.chrome_path` is set, it is used and must be an existing file; otherwise `browser.chrome_path not found: <path>. Fix or remove it in config/settings.yaml.` (exit 1). If unset, the first existing `Google\Chrome\Application\chrome.exe` under `%PROGRAMFILES%`, `%PROGRAMFILES(X86)%` and `%LOCALAPPDATA%`, in that order (unset variables skipped). None: `Google Chrome not found. Set browser.chrome_path in config/settings.yaml.` (exit 1). | `browser.find_chrome` |
+| BR-17 | (BR-C4) **Launch arguments.** The plain Chrome is started as an argument list, without a shell, with exactly `--user-data-dir=<browser.profile_dir>`, `--no-first-run`, `--no-default-browser-check` and `{scan.base_url}/account/login`. Only config values, never scraped data. stdin/stdout/stderr go to `DEVNULL`; on Windows it runs in a new process group so a Ctrl+C in jobbot's console never reaches it. | `browser.plain_chrome_command`, `browser.start_plain_chrome` |
+| BR-18 | (BR-C5) **Instructions.** Before waiting, `jobbot login` prints: sign in in the Chrome window that just opened (Google or email + one-time code both work); solve any "Verify you are human" check there; close the Chrome window when done; jobbot never sees the password; if Chrome offers to turn on sync or sign in to Chrome, choose No thanks (only sign in to Indeed; added 2026-11-29, review F-1, so the bot profile is never synced with a Google account); if jobbot keeps waiting after the window is closed, quit Chrome in the system tray; `Waiting up to N minutes...`. | `cli.LOGIN_INSTRUCTIONS` |
+| BR-19 | (BR-C6) **Waiting.** jobbot polls the plain Chrome process every `CHROME_POLL_S` (1 s) until it exits, up to `--timeout-min` (default 10, must be above 0). It **never closes or kills** that Chrome. Timeout: `Timed out after N min. Close the Chrome window, then run jobbot login again.` (exit 1), no second check. | `browser.wait_for_chrome_exit`, `cli.login` |
+| BR-20 | (BR-C7) **After-check and fallback.** After Chrome exits, the Playwright check runs again. Signed in: `Signed in. The session is saved in browser_profile/.` (exit 0). False or unknown: exit 1 with `Indeed still reports you as signed out. Run jobbot login again. If Google sign-in keeps failing, sign in to Indeed with your email and a one-time code instead.` | `cli.login` |
+| BR-21 | (BR-C8) **Profile already open.** An exit within `CHROME_HANDOFF_S` (5 s) of starting means another Chrome already has the profile (Chrome hands the URL over and exits): `Chrome exited at once: is a jobbot Chrome window (login or scan) still open? Close it and run jobbot login again. If a Chrome window did open, sign in there, close it, then run jobbot login again.` (exit 1), no second check. The last sentence (review F-5, 2026-11-29) covers Chrome relaunching itself (started from an admin terminal, or a pending update): the started process exits at once but a real window opens. | `browser.wait_for_chrome_exit`, `cli.login` |
+| BR-22 | (BR-C9) **Ctrl+C** while waiting: `Stopped. The Chrome window is left open; close it before running jobbot scan.` (exit 1). Chrome is not killed. | `cli.login` |
 
 ## 5. Data entities
 
@@ -146,7 +155,8 @@ Scan-run states (in memory):
 - All data stays local: `data/jobs.db`, `browser_profile/` (Chrome session cookies) and config files. The scanner makes no network calls except to Indeed through the visible browser. No telemetry, no cloud APIs.
 - `browser_profile/` and `data/` are gitignored (`.gitignore`). The profile holds the Indeed session and must never be committed or shared.
 - Indeed account protection:
-  - The user signs in by hand; jobbot never sees or stores a password (`cli.py:289-294`).
+  - The user signs in by hand in a plain Chrome window that jobbot only starts and waits for (no automation link; BR-2, ADR-0008); jobbot never sees or stores a password and never reads the profile's cookies.
+  - Nothing hides automation: the Playwright window stays visibly automated (BR-15).
   - Never headless; never bypass CAPTCHA or Cloudflare. The bot only waits.
   - Slow, randomised pacing and a per-run description cap limit request volume.
   - Only one browser per profile: a second concurrent launch fails with a `BrowserError` hint (`browser.py:41-45`).
@@ -155,13 +165,14 @@ Scan-run states (in memory):
 
 | ID | Rule | Where |
 |---|---|---|
-| V-1 | `config/searches.yaml` must exist, contain at least one search, and have unique search names; otherwise `ConfigError` with a fix hint. | `config.py:92-104` |
+| V-1 | `config/searches.yaml` must exist, contain at least one search, and have unique search names; otherwise `ConfigError` with a fix hint. `searches` must be a list of mappings and `defaults` a mapping, and each search must pass the `Search` model; otherwise `ConfigError` `Invalid <path>: ...` with the pydantic details (review F-3, 2026-11-29). The same applies to `settings.yaml` (`load_settings`). | `config.py:92-104` |
 | V-2 | Each search is validated by the pydantic `Search` model (`name` and `query` required). | `config.py:82-89` |
 | V-3 | `jobbot scan --search NAME` with an unknown name fails with `Unknown search name(s): ...` (exit 1). | `cli.py:324-328` |
 | V-4 | A JSON result without `jobkey` is skipped; a DOM anchor without `data-jk` is skipped. | `parse.py:52, 122-124` |
 | V-5 | A description is stored only if non-empty text was read. | `scanner.py:123` |
 | V-6 | A pane description is accepted only if the URL contains `vjk={jk}` and the pane text differs from the text before the click (unless that card was already open). | `scanner.py:179-181` |
-| V-7 | `settings.yaml` values are validated by pydantic (`BrowserSettings`, `ScanSettings`); relative `profile_dir` is resolved against the project root. | `config.py:57-70, 131-144` |
+| V-7 | `settings.yaml` values are validated by pydantic (`BrowserSettings`, `ScanSettings`); relative `profile_dir` and `chrome_path` are resolved against the project root. `browser.chrome_path` is optional and is checked for existence only when `jobbot login` uses it (BR-16). | `config.load_settings` |
+| V-8 | `jobbot login --timeout-min` must be a finite number above 0 (`nan` and `inf` are rejected too, review F-4); otherwise `--timeout-min must be above 0.` (exit 1) and nothing is opened. | `cli.login` |
 
 ## 9. Error cases
 
@@ -181,6 +192,14 @@ Scan-run states (in memory):
 | Other unexpected Playwright errors (e.g. a non-timeout error from `wait_for_selector`, or `page.content()` failing while parsing) | Not caught: traceback, no snapshot (A-7 / R-6 of `failure-screenshots`). Committed rows are kept. | `scanner._load_results` |
 | Job JSON present but lists no jobs while cards are shown | On a search's first page or the description-retry reload: `! job JSON lists no jobs although cards are shown - skipped this page` and a `json_empty` snapshot; the cards are not read; that search's paging stops. On a later page: treated as the end of results (no warning, no snapshot). | `scanner._load_results` |
 | Indeed DOM/JSON changes | Falls back to DOM (snapshot once per run); if that also fails, pages yield "no results" or description failures, each with a snapshot as above. | — |
+| `jobbot login`: Chrome not found / `browser.chrome_path` missing | BR-16 message, exit 1 | `browser.find_chrome` |
+| `jobbot login`: `chrome.exe` fails to start (`OSError`) | `Could not start Chrome (<path>): <first line of error>`, exit 1, no traceback | `browser.start_plain_chrome` |
+| `jobbot login`: plain Chrome exits within 5 s | BR-21, exit 1 | `cli.login` |
+| `jobbot login`: plain Chrome not closed in time | BR-19, exit 1, Chrome left open | `cli.login` |
+| `jobbot login`: Ctrl+C while waiting | BR-22, exit 1, Chrome left open | `cli.login` |
+| `jobbot login`: after-check can't open the profile (Chrome still running in the background, or restarted for an update) | The `open_browser` `BrowserError` "Could not start Chrome ... Is another jobbot window still open?", exit 1 | `browser.open_browser` |
+| `jobbot login`: still signed out after sign-in | BR-20 fallback hint, exit 1 | `cli.login` |
+| `jobbot login`: config error (`settings.yaml`, `searches.yaml`) | The `ConfigError` message, exit 1, no traceback (Open question 8, fixed 2026-11-29) | `cli.login` |
 
 ## 10. Acceptance criteria (current behaviour)
 
@@ -233,10 +252,9 @@ Gap: no automated test (manual: set `max_new_jobs_per_run: 2` in `config/setting
 Gap: no automated test (manual: a narrow search with few results loads only 1 page).
 
 **AC-17: Browser profile.** `open_browser` launches installed Chrome (`browser.channel`) headed, with a persistent context in `browser.profile_dir` (created if missing) and a 1366x900 viewport. A launch failure raises `BrowserError` with the "Is another jobbot window still open?" hint.
-Gap: no automated test (manual: run `jobbot scan` while `jobbot login` is still open; expect the error).
+Verified by: tests/test_plain_chrome.py::test_open_browser_launch_args_unchanged (launch arguments, added 2026-11-29). Gap: the profile-lock error has no automated test (manual: run `jobbot scan` while a `jobbot login` Chrome window is still open; expect the error).
 
-**AC-18: Login.** `jobbot login [--timeout-min 10]` loads the first configured search (waiting for any challenge) and reads `loggedIn` from the results JSON. If true it prints "Already signed in to Indeed." Otherwise it opens `{base}/account/login`, waits (up to the timeout) while the URL is a sign-in URL or off the Indeed base, re-checks `loggedIn`, and prints "Signed in. The session is saved in browser_profile/." or fails with "Indeed still reports you as signed out." (exit 1). No credentials are ever typed by the bot.
-Gap: no automated test (manual: run `jobbot login` with a fresh profile, sign in by hand, run it again and expect "Already signed in").
+**AC-18: Login.** *Replaced on 2026-11-29 by AC-39..AC-51 (`changes/google-sign-in`).* The sign-in no longer happens in the Playwright window; see BR-2 and BR-15..BR-22.
 
 **AC-19: Scan CLI.** `jobbot scan [-s NAME ...] [--pages N] [--decide]` runs only the named searches (unknown names: error, exit 1), overrides `max_pages` with `--pages`, and prints `Scan done: P pages, L listings, N new jobs, D descriptions read, F failed, U duplicates | signed in: yes|no|unknown`. `signed in` reflects the last page that was loaded.
 Gap: no automated test (manual run).
@@ -300,6 +318,49 @@ Verified by: tests/test_indeed_scanner.py::test_two_human_timeouts_in_a_row_stop
 **AC-38 (review F-1, 2026-11-28): Empty job JSON with cards.** When the first results page of a search shows cards but its job JSON lists no jobs, the scanner prints one warning, saves one `json_empty` snapshot, stores none of the cards and moves on to the next search. On a later page the same case is the end of results: no warning, no snapshot.
 Verified by: tests/test_indeed_scanner.py::test_json_empty_on_first_page_snapshots_and_skips_search, ::test_json_empty_after_full_page_is_end_of_results
 
+### Added by `google-sign-in` (2026-11-29; AC-C1..AC-C13 of the change definition)
+
+AC-39..AC-51 replace AC-18. ADR-0008 (Proposed).
+
+**AC-39 (AC-C1): Already signed in.** When the first Playwright check finds `loggedIn = true`, `jobbot login` prints `Already signed in to Indeed. Nothing to do.`, exits 0 and starts no plain Chrome.
+Verified by: tests/test_cli_login.py::test_already_signed_in_starts_no_chrome
+
+**AC-40 (AC-C2): Finding Chrome.** As BR-16.
+Verified by: tests/test_plain_chrome.py::test_find_chrome_uses_configured_path, ::test_find_chrome_configured_path_missing_names_key, ::test_find_chrome_search_order, ::test_find_chrome_search_order_constant, ::test_find_chrome_skips_unset_env_vars, ::test_find_chrome_none_found; tests/test_cli_login.py::test_chrome_not_found_exits_1
+
+**AC-41 (AC-C3): Exact launch command, no automation.** Started without a shell with exactly `[<chrome>, "--user-data-dir=<profile_dir>", "--no-first-run", "--no-default-browser-check", "<base>/account/login"]`, only after the Playwright window of the first check is closed.
+Verified by: tests/test_plain_chrome.py::test_plain_chrome_command_exact, ::test_start_plain_chrome_no_shell; tests/test_cli_login.py::test_check_window_closed_before_chrome_starts
+
+**AC-42 (AC-C4): Instructions** as BR-18 (including the sync line, review F-1), with the wait time from `--timeout-min`.
+Verified by: tests/test_cli_login.py::test_instructions_printed
+
+**AC-43 (AC-C5): Signed in after closing.** Chrome exits after 5 s or more and the second check finds `loggedIn = true`: `Signed in. The session is saved in browser_profile/.`, exit 0.
+Verified by: tests/test_cli_login.py::test_signed_in_after_chrome_closed; tests/test_plain_chrome.py::test_wait_closed_after_handoff_window, ::test_wait_exit_at_exactly_handoff_is_closed
+
+**AC-44 (AC-C6): Fallback hint.** Second check false or unknown: exit 1 with the BR-20 message (email and a one-time code).
+Verified by: tests/test_cli_login.py::test_still_signed_out_gives_fallback_hint[False], [None]
+
+**AC-45 (AC-C7): Timeout leaves Chrome open.** BR-19 message, exit 1, no second check, no terminate/kill/wait on the process.
+Verified by: tests/test_plain_chrome.py::test_wait_timeout_never_kills; tests/test_cli_login.py::test_timeout_message_no_second_check
+
+**AC-46 (AC-C8): Chrome exits at once.** An exit within `CHROME_HANDOFF_S` (5 s): BR-21 message, exit 1, no second check (4.9 s: hand-off; 5.0 s: closed).
+Verified by: tests/test_plain_chrome.py::test_wait_handoff_when_exit_is_quick, ::test_wait_immediate_exit_is_handoff; tests/test_cli_login.py::test_handoff_message_no_second_check
+
+**AC-47 (AC-C9): Start failure, Ctrl+C, timeout validation.** `OSError` on start: `Could not start Chrome (...)`, exit 1, no traceback. Ctrl+C while waiting: BR-22, exit 1, no kill. `--timeout-min` 0, negative, `nan` or `inf`: rejected, nothing opened.
+Verified by: tests/test_plain_chrome.py::test_start_oserror_becomes_browser_error, ::test_wait_lets_keyboard_interrupt_through; tests/test_cli_login.py::test_start_failure_message_no_traceback, ::test_ctrl_c_while_waiting_leaves_chrome, ::test_timeout_min_must_be_positive[0], [-1], [nan], [inf], [-inf], ::test_open_browser_error_after_sign_in
+
+**AC-48 (AC-C10): Scan and Playwright launch unchanged; nothing hides automation.** `open_browser` launch arguments unchanged (AC-17); no source file contains the BR-15 terms.
+Verified by: tests/test_plain_chrome.py::test_open_browser_launch_args_unchanged, ::test_no_stealth_in_src; review greps `src/`.
+
+**AC-49 (AC-C11): Config key.** `browser.chrome_path` optional (default unset), relative paths resolved against the project root, not checked at load, commented out in `config/settings.example.yaml`.
+Verified by: tests/test_config.py (all tests)
+
+**AC-50 (AC-C12): Nothing personal in the repo.** `git check-ignore -v browser_profile/x` prints `.gitignore:15:browser_profile/` (run 2026-11-29); no profile, cookie or screenshot files in `git status`.
+Verified by: manual check, pasted in the review.
+
+**AC-51 (AC-C13): Real end-to-end** with the real Chrome, by the developer: plain Chrome sign-in with Google works, `Signed in`, then `Already signed in`, then `jobbot scan -s java-india --pages 1` ends `signed in: yes`. Step 0 of the plan (2026-11-29) already showed that a session saved by plain Chrome is read by the Playwright launch (`Already signed in to Indeed.`); the developer confirmed in chat that they used "Continue with Google" in that plain Chrome and saw no "This browser or app may not be secure" error. AC-51 still needs the run through the new `jobbot login` itself.
+Verified by: manual, recorded in `changes/google-sign-in/review.md`.
+
 ## 11. Open questions & assumptions
 
 Inconsistencies with CLAUDE.md / docs:
@@ -311,8 +372,8 @@ Inconsistencies with CLAUDE.md / docs:
 6. **No daily scan cap.** CLAUDE.md requires a daily cap on *fills* (~25). Scans only have a per-run cap; repeated `jobbot scan` runs on one day are not limited. Assumption: this is intended, because the daily cap concerns applications. Confirm.
 
 Risks / possible defects (not fixed):
-7. `jobbot login` treats an unknown sign-in state (`logged_in=None`, DOM fallback) as signed out and fails with "still reports you as signed out" (`cli.py:302-305`).
-8. In `jobbot login`, `load_searches` runs before the `try` block (`cli.py:268`), so a missing or invalid `searches.yaml` gives a traceback instead of the friendly `ConfigError` message.
+7. `jobbot login` treats an unknown sign-in state (`logged_in=None`, DOM fallback) as signed out and fails with "still reports you as signed out". Kept as is by `google-sign-in` (2026-11-29); the message now ends with the email + one-time code hint (BR-20).
+8. ~~In `jobbot login`, `load_searches` runs before the `try` block, so a missing or invalid `searches.yaml` gives a traceback.~~ **Resolved 2026-11-29** by `google-sign-in` (plan Q-1): settings and searches load inside the `try`, and schema errors in `settings.yaml` / `searches.yaml` are now `ConfigError` too (review F-3), so `login` and `scan` print `Error: Invalid <path>: ...` with no traceback. `_fail` escapes its message so details like `[type=missing]` are not read as Rich markup. Tests: `tests/test_config.py::test_invalid_search_entry_is_config_error`, `::test_malformed_searches_structure_is_config_error`, `::test_invalid_settings_value_is_config_error`; `tests/test_cli_login.py::test_invalid_search_entry_friendly_error`; `tests/test_cli_scan.py::test_scan_invalid_search_entry_friendly_error`. Test: `tests/test_cli_login.py::test_bad_searches_yaml_friendly_error`.
 9. `scan --decide` still runs the decide step after Ctrl+C. A user who pressed Ctrl+C may expect everything to stop.
 10. `is_challenge` scans only the first 60,000 characters of the HTML. A challenge marker placed later is missed; a job description containing "verify you are human" near the top would be a false positive.
 11. `posted_at` is the UTC date of `pubDate`, which can be one day off for IST users near midnight.
@@ -321,6 +382,8 @@ Risks / possible defects (not fixed):
 14. `sponsored` is parsed but discarded. Sponsored cards are stored like any other.
 15. Upserting an existing job refreshes only `easy_apply` and `salary`; title, company, location, snippet, `search_name` and `remote` keep their first-seen values.
 16. **No partial summary when a scan stops** (review F-3 of `failure-screenshots`, deferred 2026-11-28). On a `Scan stopped` (page-load error, closed window, guard), no counts are printed (assumption A-4), and the timeout that trips the guard is not counted in `human_timeouts`. Changing this means changing A-4: the developer's call.
+17. **The profile-lock error prints Playwright's whole call log** (review F-7 of `google-sign-in`, deferred 2026-11-29). `open_browser`'s `BrowserError` appends the full Playwright error, every launch flag included. It is hit when a plain sign-in Chrome lingers in the background. Fix later (Lane C): keep only the first line, as `PageLoadError` does; it changes `open_browser`, which the google-sign-in plan kept unchanged.
+18. **Ctrl+C during the `jobbot login` Playwright checks** (for example while waiting on a Cloudflare check) gives a traceback (review F-8 of `google-sign-in`, deferred 2026-11-29). BR-22 covers only the plain-Chrome wait. Fix later: catch it around the whole flow with a `Stopped.` message.
 
 Assumptions:
 - Indeed's embedded JSON structure observed on 2026-11-21 is still current. The fixture `tests/fixtures/indeed/search_page.html` is a trimmed real page (3 results, `loggedIn: false`).

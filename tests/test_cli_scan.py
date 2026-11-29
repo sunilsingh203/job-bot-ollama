@@ -132,3 +132,23 @@ def test_scan_summary_dom_fallback_without_snapshot(scan_cli):
     invoke, _ = scan_cli
     out = flat(invoke(ScanStats(pages=1, dom_fallback_pages=1)).output)
     assert "DOM fallback used on 1 pages (job JSON missing). Screenshot: not saved" in out
+
+
+def test_scan_invalid_search_entry_friendly_error(tmp_path, monkeypatch):
+    """Review F-3: a schema-invalid search gives the ConfigError message, details intact."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "searches.yaml").write_text("searches:\n  - name: x\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "console", Console(width=400))
+    monkeypatch.setattr(cli, "load_settings", lambda: Settings(config_dir=config_dir))
+
+    def no_browser(settings):
+        raise AssertionError("scan must not open a browser on a config error")
+
+    monkeypatch.setattr(cli, "open_browser", no_browser)
+    result = CliRunner().invoke(cli.app, ["scan"])
+
+    assert result.exit_code == 1
+    out = flat(result.output)
+    assert "Error: Invalid" in out and "searches.yaml" in out and "[type=missing" in out
+    assert "Traceback" not in result.output

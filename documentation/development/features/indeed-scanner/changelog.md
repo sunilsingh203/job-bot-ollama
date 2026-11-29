@@ -1,5 +1,23 @@
 # Changelog: indeed-scanner
 
+## 2026-11-29: Review remediation (`changes/google-sign-in/review.md`)
+- **F-1:** the `jobbot login` instructions and the README tell you to decline Chrome's "turn on sync" / "sign in to Chrome" offer (BR-18).
+- **F-2:** the step 0 record now says what the developer confirmed ("Continue with Google", no error) in `customer/indeed-observations.md` and ADR-0008.
+- **F-3:** schema errors in `settings.yaml` and `searches.yaml` (and a `searches`/`defaults` of the wrong shape) are `ConfigError`s with the pydantic details, so `login` and `scan` print `Error: Invalid <path>: ...` instead of a traceback (V-1). `_fail` now escapes its message, so details like `[type=missing]` are not swallowed as Rich markup (affects every command's error line).
+- **F-4:** `--timeout-min nan` / `inf` are rejected (V-8).
+- **F-5:** the `Chrome exited at once` message adds what to do if a window did open (Chrome restarted itself); README: run from a non-admin terminal (BR-21).
+- **F-6:** `CLAUDE.md` login bullet and Commands line updated (developer's OK in chat).
+- **F-7, F-8** deferred as Open questions 17 and 18.
+
+## 2026-11-29: Google sign-in (`changes/google-sign-in`)
+- `jobbot login` no longer signs in inside the Playwright window, where Google refused "Continue with Google" ("This browser or app may not be secure"). When the Playwright check finds you signed out, jobbot closes that window and starts the installed Chrome as a **plain process** (argument list, no shell, exactly `--user-data-dir`, `--no-first-run`, `--no-default-browser-check` and the Indeed login URL). It waits for you to close that window, then checks `loggedIn` again. jobbot has no automation link to the plain window and never kills it (ADR-0008, Proposed).
+- New messages and exit codes: Chrome not found, start failure, exit within 5 s (profile already open), timeout, Ctrl+C, and the email + one-time code hint when still signed out. `--timeout-min` must be above 0.
+- New optional config key `browser.chrome_path`. If unset, Chrome is auto-detected under `%PROGRAMFILES%`, `%PROGRAMFILES(X86)%` and `%LOCALAPPDATA%`.
+- New helpers in `browser.py`: `find_chrome`, `plain_chrome_command`, `start_plain_chrome`, `wait_for_chrome_exit`. `open_browser` is unchanged. Guard tests check its launch arguments and that `src/` uses nothing that hides automation.
+- Open question 8 fixed: config errors in `jobbot login` print the friendly message, not a traceback.
+- Spec: BR-2 amended; BR-15..BR-22, V-8 and the `jobbot login` error rows added; V-7 extended; **AC-18 replaced by AC-39..AC-51** (AC-39 = change AC-C1 ... AC-51 = AC-C13); AC-17 gains a test; Open question 7 noted.
+- Tests: `tests/test_cli_login.py`, `tests/test_plain_chrome.py`, `tests/test_config.py`. No DB, migration or prompt change.
+
 ## 2026-11-28: Review remediation (`changes/failure-screenshots/review.md`)
 - **F-1:** a sixth failure point, `json_empty`. When a search's first page (or the description-retry reload) shows cards but the job JSON lists no jobs, the scanner warns, saves a snapshot and skips that search's paging. It never reads those cards (developer decision 2026-11-28: they may be "jobs you may like", not results). AC-38.
 - **F-2:** BR-3 documents that, while a check stays up, a job-level skip ends the scan after about 2 × `human_wait_timeout_s` (no behaviour change).

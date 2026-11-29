@@ -103,7 +103,7 @@ Job status lifecycle (`src/jobbot/db.py`):
   - `/viewjob?jk=…` redirects **logged-out** users to sign-in.
   - After a few automated page loads, Cloudflare showed "Additional Verification Required / Verify you are human".
   - The scanner detects both (`is_challenge`, `is_signin`) and **waits for the user** in the visible window (`browser.wait_for_human`, timeout `browser.human_wait_timeout_s`). Never automate past these. If the wait times out, that page or job is skipped (developer decision 2026-11-27). A closed window, or 2 unsolved checks in a row, stop the scan.
-- `jobbot login` opens the bot's Chrome profile (`browser_profile/`) for a one-time manual sign-in. Sign-in is checked through the results JSON `loggedIn` flag.
+- `jobbot login` checks `loggedIn` in the bot's Chrome; when signed out it starts a **plain, non-automated** Chrome on `browser_profile/` for a one-time manual sign-in (Google or email + code works; decline Chrome sync), waits for the user to close it, then checks again (ADR-0008). Sign-in is checked through the results JSON `loggedIn` flag.
 - Pacing: random `scan.delay_min_s`–`delay_max_s` between cards (doubled between pages), with `scan.max_new_jobs_per_run` as a cap. Searches live in `config/searches.yaml`.
 - **Failure snapshots:** at 6 failure points (`goto_error`, `no_cards`, `dom_fallback`, `json_empty`, `no_description`, `human_timeout`) the scanner saves a PNG + HTML to `data/screenshots/` (`browser.save_snapshot`; the newest `browser.screenshots_keep` = 50 are kept) and prints the path. A page-load error stops the scan. Snapshots can hold the signed-in name/email, so scrub them before sharing.
 - `decide_pending` (`pipeline.py`): an `LLMUnavailable` error (Ollama down / OOM / HTTP error / **timeout**, raised as `LLMTimeout`) **stops the run** and leaves jobs `new`. A per-job `LLMError` (bad JSON) marks just that job `failed`; `jobbot decide --retry-failed` re-queues failed jobs.
@@ -221,7 +221,7 @@ jobbot resumes index [--force]         # parse + LLM-profile resumes (cached in 
 jobbot resumes show                    # print cached profiles, no LLM
 jobbot match path\to\jd.yaml           # decide one JD (.yaml with Job fields, or .txt + --title/--company/...)
 jobbot eval [-v]                       # run all tests/fixtures/jds/*.yaml, compare with `expected`
-jobbot login                           # one-time manual Indeed sign-in in the bot's Chrome profile
+jobbot login [--timeout-min N]         # one-time manual Indeed sign-in (plain Chrome on the bot's profile)
 jobbot scan [-s NAME] [--pages N] [--decide]   # run searches -> data/jobs.db (opens visible Chrome)
 jobbot decide [--limit N] [--retry-failed]     # LLM on all `new` jobs in the DB
 jobbot jobs [--status pending_review]  # status counts + table

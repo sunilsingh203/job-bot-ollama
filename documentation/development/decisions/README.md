@@ -17,3 +17,4 @@ accepted ADR; supersede it with a new one.
 | [ADR-0005](ADR-0005-chat-approvals-recorded-by-ai.md) | Plan approvals may be given in chat and recorded by the AI | Accepted | 2026-11-27 |
 | [ADR-0006](ADR-0006-develop-and-feature-branches.md) | `develop` branch; one feature branch per piece of work, cut from the latest `develop` | Accepted | 2026-11-28 |
 | [ADR-0007](ADR-0007-local-streamlit-review-dashboard.md) | Local Streamlit review dashboard; review transitions and `job_events` history in `JobStore` | Proposed | 2026-11-28 |
+| [ADR-0008](ADR-0008-plain-chrome-manual-sign-in.md) | Manual sign-in in a plain, non-automated Chrome | Proposed | 2026-11-29 |
