@@ -176,13 +176,15 @@ code path.
 | AC-C10 | pass | `test_plain_chrome.py::test_open_browser_launch_args_unchanged`, `::test_no_stealth_in_src`; `git grep` → no output, exit 1; `git diff fdfc320 -- src/jobbot/browser.py` hunks `@@ -6,17 +6,24 @@` and `@@ -262,3 +269,90 @@`, none inside `open_browser` (section 7.5) |
 | AC-C11 | pass | `tests/test_config.py` chrome_path tests (6 incl. the example-file check); `config/settings.example.yaml` lines 26-28 commented out |
 | AC-C12 | pass | `git check-ignore -v browser_profile/x` → `.gitignore:15:browser_profile/`; `git status --short` lists only source, test and doc files |
-| AC-C13 | not verified | No record of the new `jobbot login` being run through its signed-out path. To do (developer): sign out (or use a fresh copy of the profile), `jobbot login` → plain Chrome → "Continue with Google" → close → `Signed in`; `jobbot login` again → `Already signed in`; `jobbot scan -s java-india --pages 1` → `signed in: yes`. Note whether the sync prompt appeared and whether Ctrl+C reached Chrome (R-2) |
+| AC-C13 | partial | 2026-11-30, the developer in chat: "google sign in worked, it says signed in". Run on a fresh, signed-out test profile (`browser.profile_dir: data/test_profile` in the gitignored `config/settings.yaml`): `jobbot login` → plain Chrome → Google sign-in → close → `Signed in`. 2026-12-02, output pasted by the developer: a later `jobbot login` on the same profile went through the plain-Chrome path again (`Waiting up to 10 minutes...` then `Signed in. The session is saved in browser_profile/.`), not `Already signed in`; a Cloudflare check had appeared in the Playwright window that session, and why the first check found the session signed out is not known. Then `jobbot scan -s java-india --pages 1` → `15 listings, 15 new jobs ... signed in: yes`. Still to do (developer): `jobbot login` once more → `Already signed in`. Not yet reported: whether the sync prompt appeared, and whether Ctrl+C reached Chrome (R-2). The same scan read 0 descriptions: Indeed's description markup changed, tracked as a separate fix, not part of this change |
 | AC-C14 | partial | All listed docs are updated and consistent with the code (spec BR-2/BR-15..BR-22/V-1/V-7/V-8/AC-39..AC-51/OQ 7, 8, 17, 18; changelog; README; observations doc; ADR-0008 + index; security T-5/T-6; data.md; overview.md; `.claude/rules/indeed.md`; `CLAUDE.md` login bullet + Commands line only). Partial because of R2-1 (OQ 8 overclaimed) and R2-2 |
 | AC-C15 | pass | Section 7.5: 359 passed; ruff check and format clean |
 
-**Summary:** 13 pass, 1 partial (AC-C14), 1 not verified (AC-C13), 0 fail.
+**Summary:** 13 pass, 2 partial (AC-C13, AC-C14), 0 fail.
 
-README "Must have": all delivered (unchanged from round 1). "Done when" 1-3 wait on AC-C13;
+README "Must have": all delivered (unchanged from round 1). "Done when" 1-2 met for the first
+login (AC-C13, 2026-11-30) and 3 met (`signed in: yes`, 2026-12-02); "Already signed in" still
+waits on AC-C13;
 item 4 passes.
 
 Side effects of the remediation, checked:
