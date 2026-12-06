@@ -35,7 +35,12 @@ from jobbot.browser import (
 from jobbot.config import Search, Settings
 from jobbot.db import JobStore
 from jobbot.platforms.indeed import parse
-from jobbot.platforms.indeed.parse import PLATFORM, SEL_CARD_LINK, SEL_DESCRIPTION
+from jobbot.platforms.indeed.parse import (
+    PLATFORM,
+    SEL_CARD_LINK,
+    SEL_DESCRIPTION,
+    SEL_OPEN_CARD,
+)
 from jobbot.text import html_to_text
 
 RESULTS_PER_PAGE_STEP = 10  # Indeed's `start` parameter step
@@ -211,7 +216,7 @@ class IndeedScanner:
 
     def _click_and_read(self, jk: str) -> str | None:
         page = self.page
-        already_open = f"vjk={jk}" in page.url
+        already_open = self._is_open(jk)
         before = self._pane_text()
         link = page.locator(f'{SEL_CARD_LINK}[data-jk="{jk}"]').first
         if link.count() == 0:
@@ -232,9 +237,15 @@ class IndeedScanner:
                 page.wait_for_selector(SEL_CARD_LINK, timeout=20000)
                 return text
             text = self._pane_text()
-            if text and (already_open or text != before) and f"vjk={jk}" in page.url:
+            if text and (already_open or text != before) and self._is_open(jk):
                 return text
         return None
+
+    def _is_open(self, jk: str) -> bool:
+        """True if the right-hand pane shows this job: the URL names it, or its card is marked."""
+        if f"vjk={jk}" in self.page.url:
+            return True
+        return self.page.locator(f'{SEL_OPEN_CARD}[data-jk="{jk}"]').count() > 0
 
     def _pane_text(self) -> str:
         loc = self.page.locator(SEL_DESCRIPTION)

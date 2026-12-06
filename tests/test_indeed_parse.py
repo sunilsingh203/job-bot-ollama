@@ -1,7 +1,11 @@
 from pathlib import Path
 
+from bs4 import BeautifulSoup
+
 from jobbot.config import Search
 from jobbot.platforms.indeed.parse import (
+    SEL_CARD_LINK,
+    SEL_OPEN_CARD,
     is_challenge,
     is_signin,
     parse_description,
@@ -82,6 +86,31 @@ def test_parse_description():
     assert "- Spring Boot" in text
     assert "- 3+ years experience" in text
     assert parse_description("<div>nothing here</div>") is None
+
+
+def test_parse_description_new_pane_markup():
+    """Indeed's 2026-12 pane: no #jobDescriptionText, text in .simple-job-description-html."""
+    html = (FIXTURES / "job_pane_new.html").read_text(encoding="utf-8")
+    assert "jobDescriptionText" not in html.replace("jobDescriptionTitleSeen", "")
+    text = parse_description(html)
+    assert text is not None
+    assert text.startswith("Example Corp is hiring a Java developer for its payments team.")
+    assert "- Build REST services with Spring Boot" in text
+    assert "Experience: 0-2 years." in text
+    # The pane's <style> blocks and the heading are not part of the description.
+    assert "{" not in text and "margin" not in text
+    assert "Full job description" not in text
+
+
+def test_open_card_marker_in_new_markup():
+    soup = BeautifulSoup(
+        (FIXTURES / "job_pane_new.html").read_text(encoding="utf-8"), "html.parser"
+    )
+    assert [a["data-jk"] for a in soup.select(SEL_OPEN_CARD)] == ["aaaa000000000001"]
+    assert [a["data-jk"] for a in soup.select(SEL_CARD_LINK)] == [
+        "aaaa000000000001",
+        "bbbb000000000002",
+    ]
 
 
 def test_challenge_and_signin_detection():

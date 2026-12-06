@@ -1,5 +1,10 @@
 # Changelog: indeed-scanner
 
+## 2026-12-02: Read descriptions from Indeed's new job pane (`documentation/development/changes/2026-12-02-indeed-description-pane`)
+- Indeed's pane no longer has `#jobDescriptionText`; every description failed (`0 descriptions read`). `parse.SEL_DESCRIPTION` now also matches `.simple-job-description-html`; the old id still works.
+- V-6: the pane is accepted for a job when the URL has `vjk={jk}` **or** that job's card carries the new open-card marker `parse.SEL_OPEN_CARD` (`.vjs-highlight a[data-jk]`). Clicking, pacing, waits and snapshots are unchanged.
+- Spec: AC-7, AC-12 (now with fake-page tests), V-6, "Observed 2026-12-02". Tests: synthetic fixture `tests/fixtures/indeed/job_pane_new.html`, 2 parse tests, 3 scanner tests.
+
 ## 2026-11-28: Review remediation (`changes/failure-screenshots/review.md`)
 - **F-1:** a sixth failure point, `json_empty`. When a search's first page (or the description-retry reload) shows cards but the job JSON lists no jobs, the scanner warns, saves a snapshot and skips that search's paging. It never reads those cards (developer decision 2026-11-28: they may be "jobs you may like", not results). AC-38.
 - **F-2:** BR-3 documents that, while a check stays up, a job-level skip ends the scan after about 2 × `human_wait_timeout_s` (no behaviour change).

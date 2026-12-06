@@ -160,7 +160,7 @@ Scan-run states (in memory):
 | V-3 | `jobbot scan --search NAME` with an unknown name fails with `Unknown search name(s): ...` (exit 1). | `cli.py:324-328` |
 | V-4 | A JSON result without `jobkey` is skipped; a DOM anchor without `data-jk` is skipped. | `parse.py:52, 122-124` |
 | V-5 | A description is stored only if non-empty text was read. | `scanner.py:123` |
-| V-6 | A pane description is accepted only if the URL contains `vjk={jk}` and the pane text differs from the text before the click (unless that card was already open). | `scanner.py:179-181` |
+| V-6 | A pane description is accepted only if the pane shows that job (the URL contains `vjk={jk}`, **or** that job's card carries the open-card marker `parse.SEL_OPEN_CARD`, added 2026-12-02) and the pane text differs from the text before the click (unless that card was already open, judged the same way). | `scanner._click_and_read`, `scanner._is_open` |
 | V-7 | `settings.yaml` values are validated by pydantic (`BrowserSettings`, `ScanSettings`); relative `profile_dir` is resolved against the project root. | `config.py:57-70, 131-144` |
 
 ## 9. Error cases
@@ -202,8 +202,8 @@ Verified by: tests/test_indeed_parse.py::test_dom_fallback_when_json_missing, te
 **AC-6: In-page dedup.** Listings with the same job key on one page appear once, in first-seen order.
 Verified by: tests/test_indeed_parse.py::test_dom_fallback_when_json_missing (DOM path only; the JSON path dedup is not tested).
 
-**AC-7: Description parsing.** `parse_description` returns the text of `#jobDescriptionText` with list items as `- ` lines, or `None` when the element is missing.
-Verified by: tests/test_indeed_parse.py::test_parse_description
+**AC-7: Description parsing.** `parse_description` returns the text of the description box (`parse.SEL_DESCRIPTION`: `#jobDescriptionText`, or `.simple-job-description-html` in the pane Indeed serves since 2026-12-02) with list items as `- ` lines and no `<style>` content, or `None` when neither is present.
+Verified by: tests/test_indeed_parse.py::test_parse_description, ::test_parse_description_new_pane_markup (synthetic fixture `tests/fixtures/indeed/job_pane_new.html`)
 
 **AC-8: Blocker detection.** `is_challenge` is true when the title contains "just a moment", or the first 60,000 characters of the HTML contain "additional verification required" or "verify you are human" (case-insensitive). `is_signin` is true when the URL contains `secure.indeed.com/auth`, `secure.indeed.com/account/login` or `/account/login`.
 Verified by: tests/test_indeed_parse.py::test_challenge_and_signin_detection
@@ -217,8 +217,10 @@ Verified by: tests/test_indeed_scanner.py::test_human_timeout_on_results_page_sk
 **AC-11: Cross-run dedup.** A listing whose `(platform, job_key)` already exists is not inserted again and does not count as new; its description is fetched only if still NULL.
 Verified by: tests/test_db_pipeline.py::test_upsert_is_idempotent (store level). Gap: the scanner loop itself has no automated test (manual: run the same search twice; the second run reports `0 new jobs` for unchanged results).
 
-**AC-12: Description reading.** For each stored job that needs a description, the bot scrolls to and clicks its card, waits up to 15 s for the side pane (`#jobDescriptionText`) to show new text with `vjk={jk}` in the URL (or reads a full `/viewjob` page and goes back), stores the text, and prints `+ title @ company [easy apply]`. On failure it retries once, then prints `! no description: ...` and leaves the description NULL.
-Gap: no automated test (manual: `jobbot scan -s <name> --pages 1`, then `jobbot show ID` shows the full description).
+**AC-12: Description reading.** For each stored job that needs a description, the bot scrolls to and clicks its card, waits up to 15 s for the side pane (`parse.SEL_DESCRIPTION`) to show new text for that job (V-6: `vjk={jk}` in the URL or the open-card marker on its card) (or reads a full `/viewjob` page and goes back), stores the text, and prints `+ title @ company [easy apply]`. On failure it retries once, then prints `! no description: ...` and leaves the description NULL.
+Verified by (fake page): tests/test_indeed_scanner.py::test_json_scan_takes_no_snapshot (URL `vjk=`), ::test_new_pane_reads_descriptions_without_vjk_in_url, ::test_new_pane_first_card_already_open_is_read_without_click, ::test_new_pane_marker_on_another_card_is_not_accepted. Gap: live Indeed (manual: `jobbot scan -s <name> --pages 1` reports `N descriptions read` with N > 0, then `jobbot show ID` shows the full description).
+
+**Observed 2026-12-02 (indeed-description-pane fix):** a signed-in scan read 0 of 15 descriptions. The 15 failure snapshots showed the right job in the pane, but no `#jobDescriptionText`: the text sat in `div.simple-job-description-html` under a "Full job description" heading (`data-testid="vj-job-description-heading"`), with two `<style>` blocks inside. The open job's card was inside `.vjs-highlight` with `aria-pressed="true"`. Whether the URL still gains `vjk=` could not be told from the snapshots (they hold no URL), hence the open-card marker in V-6.
 
 **AC-13: Duplicate descriptions.** If the read description is identical to another stored job's description, the job becomes `duplicate` and the scan line ends with `(duplicate)`.
 Verified by: tests/test_db_pipeline.py::test_duplicate_descriptions (store level).

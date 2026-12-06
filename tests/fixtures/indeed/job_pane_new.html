@@ -1,0 +1,44 @@
+<!doctype html>
+<!--
+  SYNTHETIC fixture: the shape of Indeed's results page + right-hand job pane as seen on
+  2026-12-02 (indeed-description-pane fix). Made-up text; not copied from a real page; no
+  personal data. Only the parts the parser relies on are kept.
+-->
+<html>
+<head><title>100 Java Developer Job Vacancies in India | Indeed</title></head>
+<body>
+<table><tbody>
+  <tr><td class="resultContent"><div class="vjs-highlight"><h3 class="jobTitle">
+    <a id="job_aaaa000000000001" data-jk="aaaa000000000001" aria-pressed="true"
+       class="jcs-JobTitle" href="/rc/clk?jk=aaaa000000000001">Java Developer</a>
+  </h3></div></td></tr>
+  <tr><td class="resultContent"><div><h3 class="jobTitle">
+    <a id="job_bbbb000000000002" data-jk="bbbb000000000002" aria-pressed="false"
+       class="jcs-JobTitle" href="/rc/clk?jk=bbbb000000000002">Backend Engineer</a>
+  </h3></div></td></tr>
+</tbody></table>
+
+<div id="jobsearch-ViewjobPaneWrapper" role="region" class="jobsearch-RightPane">
+  <div data-testid="viewjob-main-content">
+    <h2 data-testid="vj-job-title">Java Developer</h2>
+    <div data-testid="viewjob-job-content">
+      <div>
+        <h4 data-testid="vj-job-description-heading">Full job description</h4>
+        <div data-testid="vj-rcv-flag-sentinel-jobDescriptionTitleSeen"></div>
+        <div class="react-native-html-content simple-job-description-html">
+          <style>.react-native-html-content p { margin: 0; color: #2d2d2d; }</style>
+          <style>.react-native-html-content ul { padding-left: 16px; }</style>
+          <div>
+            <p>Example Corp is hiring a <b>Java</b> developer for its payments team.</p>
+            <p>What you will do:</p>
+            <ul><li>Build REST services with Spring Boot</li><li>Write unit tests</li></ul>
+            <p>Experience: 0-2 years.</p>
+          </div>
+        </div>
+        <div data-testid="vj-rcv-flag-sentinel-jobDescriptionSeen"></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

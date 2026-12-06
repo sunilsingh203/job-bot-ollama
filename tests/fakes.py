@@ -13,7 +13,12 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-from jobbot.platforms.indeed.parse import MOSAIC_MARKER, SEL_CARD_LINK, SEL_DESCRIPTION
+from jobbot.platforms.indeed.parse import (
+    MOSAIC_MARKER,
+    SEL_CARD_LINK,
+    SEL_DESCRIPTION,
+    SEL_OPEN_CARD,
+)
 
 CHALLENGE_HTML = "<html><body><h1>Additional Verification Required</h1></body></html>"
 EMPTY_HTML = "<html><body><p>No jobs found.</p></body></html>"
@@ -59,6 +64,8 @@ class FakeLocator:
         if self.selector == SEL_DESCRIPTION:
             return 1 if page.pane else 0
         jk = self._job_key()
+        if self.selector.startswith(SEL_OPEN_CARD):
+            return 1 if jk is not None and jk == page.open_jk else 0
         if jk is not None:
             on_page = f'data-jk="{jk}"' in page.html and jk not in page.missing_cards
             return 1 if on_page else 0
@@ -74,7 +81,10 @@ class FakeLocator:
         jk = self._job_key()
         page.calls.append(("click", jk or self.selector))
         assert jk is not None
-        page.url = f"{page.results_url}&vjk={jk}"
+        if page.url_vjk:
+            page.url = f"{page.results_url}&vjk={jk}"
+        if jk not in page.stale_highlight:
+            page.open_jk = jk
         page.challenge = jk in page.challenge_jobs
         page._polls = 0
         page.pane = page.descriptions.get(jk, "")
@@ -95,6 +105,10 @@ class FakePage:
       after this many `is_closed` polls by `wait_for_human`.
     - `descriptions`: job key -> pane text. Missing keys leave the pane empty.
     - `missing_cards`: job keys whose card can't be found on the page.
+    - `url_vjk`: a card click adds `&vjk=<key>` to the URL (default). False models Indeed's
+      2026-12 pane, where only the open-card marker (`SEL_OPEN_CARD`) shows the open job.
+    - `open_on_load`: job key whose card is open (pane shown, card marked) right after `goto`.
+    - `stale_highlight`: job keys whose click changes the pane but leaves the marker where it was.
     - `screenshot_error` / `content_error`: make `screenshot` / `content` raise.
     - `fail_snapshot`: `screenshot` raises, and so does a `content` call right after it (only the
       snapshot does that), so the scan itself still reads the page.
@@ -111,6 +125,9 @@ class FakePage:
         close_after_polls: int | None = None,
         descriptions: dict[str, str] | None = None,
         missing_cards: set[str] | None = None,
+        url_vjk: bool = True,
+        open_on_load: str | None = None,
+        stale_highlight: set[str] | None = None,
         screenshot_error: bool = False,
         content_error: bool = False,
         fail_snapshot: bool = False,
@@ -123,6 +140,9 @@ class FakePage:
         self.close_after_polls = close_after_polls
         self.descriptions = descriptions or {}
         self.missing_cards = missing_cards or set()
+        self.url_vjk = url_vjk
+        self.open_on_load = open_on_load
+        self.stale_highlight = stale_highlight or set()
         self.screenshot_error = screenshot_error
         self.content_error = content_error
         self.fail_snapshot = fail_snapshot
@@ -132,6 +152,7 @@ class FakePage:
         self.results_url = "about:blank"
         self.html = EMPTY_HTML
         self.pane = ""
+        self.open_jk: str | None = None
         self.challenge = False
         self.closed = False
         self._polls = 0
@@ -148,7 +169,8 @@ class FakePage:
         else:
             self.html = EMPTY_HTML
         self.url = self.results_url = url
-        self.pane = ""
+        self.open_jk = self.open_on_load if f'data-jk="{self.open_on_load}"' in self.html else None
+        self.pane = self.descriptions.get(self.open_jk, "") if self.open_jk else ""
         self.challenge = url in self.challenge_urls
         self._polls = 0
 

@@ -262,6 +262,51 @@ def test_unreadable_description_snapshots_once_and_moves_on(make_run):
     assert ("click", "k1") in page.calls
 
 
+# ------------------------------------------------------------------ 2026-12 pane markup
+
+
+def test_new_pane_reads_descriptions_without_vjk_in_url(make_run):
+    """The open-card marker alone confirms the pane shows the clicked job."""
+    ks = keys("n", 3)
+    page = FakePage({url(S1): results_html(ks)}, descriptions=descs(ks), url_vjk=False)
+    run = make_run(page)
+    stats = run.scanner.run([S1])
+    assert "vjk=" not in page.url
+    assert (stats.descriptions, stats.description_failures) == (3, 0)
+    assert [run.description(jk) for jk in ks] == [f"Description for {jk}" for jk in ks]
+    assert not run.shot_dir.exists()
+
+
+def test_new_pane_first_card_already_open_is_read_without_click(make_run):
+    ks = keys("o", 2)
+    page = FakePage(
+        {url(S1): results_html(ks)}, descriptions=descs(ks), url_vjk=False, open_on_load="o0"
+    )
+    run = make_run(page)
+    stats = run.scanner.run([S1])
+    assert stats.descriptions == 2
+    assert run.description("o0") == "Description for o0"
+    clicks = [arg for name, arg in page.calls if name == "click"]
+    assert clicks == ["o1"]
+
+
+def test_new_pane_marker_on_another_card_is_not_accepted(make_run):
+    """Pane text changed but the marker stayed on the previous card: store nothing for it."""
+    ks = keys("s", 2)
+    page = FakePage(
+        {url(S1): results_html(ks)},
+        descriptions=descs(ks),
+        url_vjk=False,
+        stale_highlight={"s1"},
+    )
+    run = make_run(page)
+    stats = run.scanner.run([S1])
+    assert run.description("s0") == "Description for s0"
+    assert run.description("s1") is None
+    assert (stats.descriptions, stats.description_failures) == (1, 1)
+    assert run.snaps() == ["no_description_s1"]
+
+
 # ------------------------------------------------------------------ AC-C12
 
 
