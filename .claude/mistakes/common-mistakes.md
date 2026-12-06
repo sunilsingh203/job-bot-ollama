@@ -46,7 +46,7 @@ Entry format:
 - **How to avoid:** read limits from config or a named constant. Make the variable you check
   count exactly what the setting's name says. Add a test that checks the limit.
 - **Evidence:** `src/jobbot/platforms/indeed/scanner.py`; indeed-scanner Open questions.
-- **Seen:** 2× (last 2026-11-29: review-dashboard remediation copied the port bounds 1024/65535 into `cli.py`; caught by Claude, moved to `config.DASHBOARD_PORT_MIN/MAX`) · **Clean streak:** 0/3
+- **Seen:** 2× (last 2026-11-29: review-dashboard remediation copied the port bounds 1024/65535 into `cli.py`; caught by Claude, moved to `config.DASHBOARD_PORT_MIN/MAX`) · **Clean streak:** 2/3 (2026-11-29: google-sign-in, `CHROME_HANDOFF_S`/`CHROME_POLL_S`/env-var order as named constants, each tested; 2026-12-06: cloudflare-wait used named constants `WAIT_POLL_S`, `WAIT_REMINDER_S`, tested)
 
 
 ## M-006: URL/host checks done by string suffix on a parsed hostname
@@ -63,21 +63,42 @@ Entry format:
 - **Evidence:** `src/jobbot/db.py:327-332`; review-dashboard review F-3 (2026-11-29).
 - **Seen:** 1× (last 2026-11-29) · **Clean streak:** 0/3
 
-## M-008: Added a Co-Authored-By trailer to a commit
+## M-008: Docs claim more than was verified
+- **Mistake:** recorded in docs that the developer "signed in with Google" in step 0, and that "Google sign-in works", when the developer had only pasted the `jobbot login` output. Also marked spec Open question 8 "Resolved" although schema-invalid `searches.yaml` still gives a traceback.
+- **Why it matters:** the repo is the lasting record; a false "observed" or "resolved" hides the main open risk of a change (here AC-C13) and stops anyone re-checking it.
+- **How to avoid:** before writing "observed", "works" or "resolved", point to the exact user message, command output or test that shows it. If there is none, write "expected, to be confirmed by <AC>" or ask. Before calling an input bug "resolved", test every shape of bad input (wrong top-level type, wrong nested type, missing field), not only the one in the report.
+- **Evidence:** `documentation/customer/indeed-observations.md`, ADR-0008 Consequences, spec OQ 8; google-sign-in review F-2, F-3 (2026-11-29). Again in the remediation: OQ 8 "Resolved" while a top-level list `searches.yaml` still tracebacks, and README states the unreproduced admin-relaunch case as fact (google-sign-in review R2-1, R2-2).
+- **Seen:** 2× (last 2026-11-29) · **Clean streak:** 0/3
+
+## M-009: Ran a real browser command while probing
+- **Mistake:** during the google-sign-in review, ran `jobbot login --timeout-min nan` through the real CLI to test input validation. It opened the Playwright Chrome on `browser_profile/` and loaded an Indeed page.
+- **Why it matters:** every unplanned Indeed page load from the bot's profile adds to the account's automation footprint; the developer didn't ask for it.
+- **How to avoid:** probe `login`, `scan` and any browser-opening command only through `CliRunner` with `open_browser` (and the plain-Chrome helpers) monkeypatched, or `--help`. Never invoke them for real without the developer's go-ahead.
+- **Evidence:** google-sign-in `review.md` section 3 note (2026-11-29).
+- **Seen:** 1× (last 2026-11-29) · **Clean streak:** 1/3 (2026-11-29: google-sign-in review round 2, probed `load_searches` on tmp files only, no browser)
+
+## M-010: Number validation lets nan/inf through
+- **Mistake:** `jobbot login` checked `timeout_min <= 0` only; `nan` passes (all comparisons are false) and turns the wait into an endless loop.
+- **Why it matters:** a timeout that never fires leaves jobbot (and the profile lock) hanging.
+- **How to avoid:** for float options and config values, validate with `math.isfinite(x) and x > 0` (or pydantic `Field(gt=0, allow_inf_nan=False)`), and test `nan` and `inf`.
+- **Evidence:** `src/jobbot/cli.py:326`; google-sign-in review F-4 (2026-11-29).
+- **Seen:** 1× (last 2026-11-29) · **Clean streak:** 0/3
+
+## M-011: Inline Python via a stdin heredoc mangles `\n` escapes
+- **Mistake:** edited files with `python - <<'EOF' ... EOF` in Git Bash; every `\n` / `\n` inside the script's strings arrived as a real newline, so the written code had broken string literals (3 times on 2026-11-29: `cli.py`, `config.py`, tests).
+- **Why it matters:** broken source or tests; each time cost a ruff/pytest round and a manual repair.
+- **How to avoid:** for scripted edits, write the script to the scratchpad with the Write tool and run it as a file (`.venv/Scripts/python <file>`), or use Edit. Never pipe Python containing backslash escapes through a heredoc.
+- **Evidence:** google-sign-in implementation and remediation (2026-11-29); caught by ruff parse errors and grep.
+- **Seen:** 4× (last 2026-12-06: autopilot, `\b` in a regex became a backspace byte in `filler.py`, and `\t`/`\f` broke a path in the user manual; caught by review and grep) · **Clean streak:** 0/3
+
+## M-012: Added a Co-Authored-By trailer to a commit
 - **Mistake:** the apply-assist docs commit got a `Co-Authored-By: Claude ...` trailer from the harness's attribution reminder, although the developer wants no trailer and no "Claude" in commit messages.
 - **Why it matters:** commit history the developer doesn't want; amending is only safe before a push.
 - **How to avoid:** before every `git commit`, write the message with no trailer and no "Claude"; the developer's preference overrides the harness attribution reminder. Check with `git log -1 --format=%B` before any push.
 - **Evidence:** 2026-12-06, apply-assist docs commit (caught by Claude, amended before push to `4e1fde2`).
 - **Seen:** 1× (last 2026-12-06) · **Clean streak:** 1/3 (2026-12-06: autopilot commit, no trailer)
 
-## M-010: Regex edited through a shell heredoc lost its backslashes
-- **Mistake:** a Python edit script sent through Bash turned `\b` into a literal backspace byte in `filler.py` (the `country` rule never matched); later regex edits failed the same way.
-- **Why it matters:** a silently broken pattern fills or skips the wrong form fields.
-- **How to avoid:** edit regex-heavy code with the Edit tool, not shell-embedded Python; afterwards grep the file for `\x08` and run the tests that cover the pattern.
-- **Evidence:** `src/jobbot/autopilot/filler.py` country rule; autopilot code review L1 (2026-12-06).
-- **Seen:** 1× (last 2026-12-06) · **Clean streak:** 0/3
-
-## M-011: Success detected from page text without a before-baseline
+## M-013: Success detected from page text without a before-baseline
 - **Mistake:** the form filler took "thank you for applying" anywhere on the page, or any URL change, as proof of submission; job ads and redirects could produce a false "applied".
 - **Why it matters:** the user believes they applied when nothing was sent, which is the worst failure of this tool.
 - **How to avoid:** record the page state before acting (`snapshot_form`) and confirm only on a change caused by the action (new thanks URL, or new confirmation text with the Submit button gone); test the ad-text and redirect cases.

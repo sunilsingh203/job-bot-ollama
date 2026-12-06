@@ -41,7 +41,7 @@ jobbot resumes index [--force]         # parse + LLM-profile resumes (cached in 
 jobbot resumes show                    # print cached profiles, no LLM
 jobbot match path\to\jd.yaml           # decide one JD (.yaml with Job fields, or .txt + --title/--company/...)
 jobbot eval [-v]                       # run all tests/fixtures/jds/*.yaml, compare with `expected`
-jobbot login                           # one-time manual Indeed sign-in in the bot's Chrome profile
+jobbot login [--timeout-min N]         # one-time manual Indeed sign-in (plain Chrome on the bot's profile)
 jobbot scan [-s NAME] [--pages N] [--decide]   # run searches -> data/jobs.db (opens visible Chrome)
 jobbot decide [--limit N] [--retry-failed]     # LLM on all `new` jobs in the DB
 jobbot jobs [--status pending_review]  # status counts + table
@@ -51,6 +51,36 @@ jobbot --model llama3.2 eval           # same, with another Ollama model
 pytest                                 # unit tests (no LLM, no browser, no network)
 ruff check src tests; ruff format src tests
 ```
+
+## Signing in to Indeed (`jobbot login`)
+Run it once before your first scan, and again whenever `jobbot scan` reports `signed in: no`.
+How long an Indeed session lasts isn't known yet.
+
+1. Close every jobbot Chrome window (`jobbot login` or `jobbot scan`).
+2. Run `jobbot login`. It first checks in the bot's Chrome window whether Indeed already sees you
+   as signed in. If so, it prints `Already signed in to Indeed.` and stops.
+3. Otherwise it opens an **ordinary Chrome window** (not automated: jobbot only starts it) on the
+   Indeed sign-in page. Sign in by hand: **Continue with Google** works here, and so does email +
+   one-time code. If Indeed shows a "Verify you are human" check, solve it in that window.
+   If Chrome offers to **turn on sync** or sign you in to Chrome, choose **No thanks**: sign in
+   to Indeed only, so the bot's profile is never synced with your Google account.
+4. **Close that Chrome window** when you're done. jobbot waits for it to close (up to
+   `--timeout-min`, default 10 minutes), then checks again and prints `Signed in.`
+5. If it still says you're signed out, run `jobbot login` again and sign in with your **email and
+   a one-time code** instead of Google.
+
+Tips:
+- If jobbot keeps waiting after you closed the window, Chrome is probably still running in the
+  background (system tray). Quit it there, or turn off "Continue running background apps when
+  Google Chrome is closed" in that window's settings.
+- `Chrome exited at once` usually means another Chrome window already uses the bot's profile.
+  Close it and run `jobbot login` again. If a Chrome window did open anyway (Chrome restarted
+  itself, for example after an update), sign in there, close it, then run `jobbot login` again.
+- Run jobbot from a normal (non-admin) terminal. Chrome started as admin restarts itself, and
+  jobbot then reports `Chrome exited at once`.
+- jobbot finds Chrome in the standard Windows install folders. If yours is elsewhere, set
+  `browser.chrome_path` in `config/settings.yaml`.
+- jobbot never sees your password. The session stays in `browser_profile/`, which is gitignored.
 
 ## Documentation
 - Project rules and decisions: [`CLAUDE.md`](CLAUDE.md)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import time
@@ -28,10 +29,15 @@ from jobbot.autopilot.resolve import BoardFinder
 from jobbot.autopilot.sources import FORM_FILL_PLATFORMS, Feeds
 from jobbot.browser import (
     BrowserError,
+    ChromeExit,
     HumanActionTimeout,
     PageLoadError,
     display_path,
+    find_chrome,
     open_browser,
+    plain_chrome_command,
+    start_plain_chrome,
+    wait_for_chrome_exit,
     wait_for_human,
 )
 from jobbot.config import (
@@ -74,7 +80,8 @@ def main(
 
 
 def _fail(msg: str) -> None:
-    console.print(f"[bold red]Error:[/] {msg}")
+    # `msg` is plain text (config paths, pydantic details like `[type=missing]`): never markup.
+    console.print(f"[bold red]Error:[/] {escape(msg)}")
     raise typer.Exit(1)
 
 
@@ -286,51 +293,95 @@ def _plain(msg: str) -> None:
     console.print(msg, markup=False, highlight=False)
 
 
+def _indeed_logged_in(page, probe: str, base: str, wait_s: float) -> bool | None:
+    """Load a results page in the Playwright window and read Indeed's `loggedIn` flag."""
+    page.goto(probe, wait_until="domcontentloaded")
+    wait_for_human(
+        page,
+        lambda p: indeed_parse.is_challenge(p.title(), p.content()),
+        ">>> Please complete the 'Verify you are human' check in the Chrome window.",
+        wait_s,
+        _plain,
+    )
+    page.wait_for_timeout(2500)
+    return indeed_parse.parse_search_page(page.content(), base).logged_in
+
+
+LOGIN_INSTRUCTIONS = (
+    "Sign in to Indeed in the Chrome window that just opened.\n"
+    "Google or email + one-time code both work.\n"
+    'If Indeed shows a "Verify you are human" check, solve it in that window.\n'
+    "Close the Chrome window when you're done. jobbot waits for it to close.\n"
+    "jobbot never sees your password.\n"
+    "If Chrome offers to turn on sync or sign you in to Chrome, choose No thanks\n"
+    "(only sign in to Indeed).\n"
+    "If jobbot keeps waiting after you closed it, Chrome may still run in the background\n"
+    "(system tray): quit it there.\n"
+    "Waiting up to {minutes:g} minutes..."
+)
+LOGIN_STILL_SIGNED_OUT = (
+    "Indeed still reports you as signed out. Run jobbot login again. If Google sign-in keeps "
+    "failing, sign in to Indeed with your email and a one-time code instead."
+)
+LOGIN_HANDOFF = (
+    "Chrome exited at once: is a jobbot Chrome window (login or scan) still open? "
+    "Close it and run jobbot login again. If a Chrome window did open, sign in there, close it, "
+    "then run jobbot login again."
+)
+LOGIN_INTERRUPTED = "Stopped. The Chrome window is left open; close it before running jobbot scan."
+
+
 @app.command()
 def login(
-    timeout_min: Annotated[float, typer.Option(help="Minutes to wait for you to sign in.")] = 10,
+    timeout_min: Annotated[
+        float, typer.Option(help="Minutes to wait for you to sign in and close the Chrome window.")
+    ] = 10,
 ) -> None:
-    """Open the bot's Chrome profile so you can sign in to Indeed once (the session is saved)."""
-    settings = load_settings()
-    base = settings.scan.base_url.rstrip("/")
-    probe = search_url(base, load_searches(settings.config_dir)[0], 0)
+    """Sign in to Indeed once, by hand, in a plain Chrome window on the bot's profile.
+
+    jobbot only starts that Chrome and waits for you to close it; nothing automates it, so
+    Google sign-in works there. The session is saved in browser_profile/.
+    """
+    if not (math.isfinite(timeout_min) and timeout_min > 0):
+        _fail("--timeout-min must be above 0.")
     deadline_s = timeout_min * 60
-
-    def logged_in(page) -> bool | None:
-        page.goto(probe, wait_until="domcontentloaded")
-        wait_for_human(
-            page,
-            lambda p: indeed_parse.is_challenge(p.title(), p.content()),
-            ">>> Please complete the 'Verify you are human' check in the Chrome window.",
-            deadline_s,
-            _plain,
-        )
-        page.wait_for_timeout(2500)
-        return indeed_parse.parse_search_page(page.content(), base).logged_in
-
     try:
+        settings = load_settings()
+        base = settings.scan.base_url.rstrip("/")
+        probe = search_url(base, load_searches(settings.config_dir)[0], 0)
+
+        # 1. Check in the Playwright window. Leaving the `with` closes it, which frees the
+        #    profile for the plain Chrome (Chrome locks a profile to one process).
         with open_browser(settings.browser) as (_, page):
-            if logged_in(page):
+            if _indeed_logged_in(page, probe, base, deadline_s):
                 console.print("[green]Already signed in to Indeed.[/] Nothing to do.")
                 return
-            page.goto(f"{base}/account/login", wait_until="domcontentloaded")
-            console.print(
-                "[bold]Sign in to Indeed in the Chrome window that just opened.[/]\n"
-                "Use your usual method (email code / Google).\n"
-                "jobbot never sees your password.\n"
-                f"Waiting up to {timeout_min:g} minutes..."
+
+        # 2. Plain Chrome for the manual sign-in: started, then only waited for.
+        chrome = find_chrome(settings.browser)
+        command = plain_chrome_command(
+            chrome, settings.browser.profile_dir, f"{base}/account/login"
+        )
+        proc = start_plain_chrome(command)
+        _plain(LOGIN_INSTRUCTIONS.format(minutes=timeout_min))
+        try:
+            outcome = wait_for_chrome_exit(proc, deadline_s)
+        except KeyboardInterrupt:
+            _fail(LOGIN_INTERRUPTED)
+        if outcome is ChromeExit.TIMEOUT:
+            _fail(
+                f"Timed out after {timeout_min:g} min. Close the Chrome window, "
+                "then run jobbot login again."
             )
-            wait_for_human(
-                page,
-                lambda p: indeed_parse.is_signin(p.url) or base not in p.url,
-                "Waiting for sign-in to finish...",
-                deadline_s,
-                _plain,
-            )
-            if logged_in(page):
+        if outcome is ChromeExit.HANDOFF:
+            _fail(LOGIN_HANDOFF)
+
+        # 3. Check again in the Playwright window.
+        with open_browser(settings.browser) as (_, page):
+            if _indeed_logged_in(page, probe, base, deadline_s):
                 console.print("[green]Signed in. The session is saved in browser_profile/.[/]")
-            else:
-                _fail("Indeed still reports you as signed out. Run `jobbot login` again.")
+                return
+        _fail(LOGIN_STILL_SIGNED_OUT)
     except (BrowserError, ConfigError) as e:
         _fail(str(e))
 

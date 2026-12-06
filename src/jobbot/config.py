@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = PROJECT_ROOT / "config"
@@ -62,6 +62,10 @@ class BrowserSettings(BaseModel):
     human_wait_timeout_s: float = 300
     # Newest failure snapshot sets (.png + .html) kept in <data_dir>/screenshots/.
     screenshots_keep: int = Field(default=50, ge=1)
+    # Optional path to chrome.exe for the plain (non-automated) sign-in window of `jobbot login`.
+    # Unset: auto-detect the standard Windows install paths. Must be the same browser as
+    # `channel`. Checked only when `jobbot login` uses it, so other commands work without it.
+    chrome_path: Path | None = None
 
 
 class ScanSettings(BaseModel):
@@ -212,7 +216,15 @@ def load_searches(config_dir: Path) -> list[Search]:
         raise ConfigError(f"{path} not found. Add your Indeed searches there.")
     data = read_yaml(path)
     defaults = data.get("defaults") or {}
-    searches = [Search.model_validate({**defaults, **s}) for s in data.get("searches") or []]
+    entries = data.get("searches") or []
+    if not isinstance(defaults, dict):
+        raise ConfigError(f"Invalid {path}: `defaults` must be a mapping.")
+    if not isinstance(entries, list) or not all(isinstance(s, dict) for s in entries):
+        raise ConfigError(f"Invalid {path}: `searches` must be a list of mappings.")
+    try:
+        searches = [Search.model_validate({**defaults, **s}) for s in entries]
+    except ValidationError as e:
+        raise ConfigError(f"Invalid {path}:\n{e}") from e
     if not searches:
         raise ConfigError(f"No searches defined in {path}.")
     names = [s.name for s in searches]
@@ -247,7 +259,10 @@ def read_yaml(path: Path) -> dict[str, Any]:
 
 def load_settings(path: Path | None = None) -> Settings:
     path = path or CONFIG_DIR / "settings.yaml"
-    settings = Settings.model_validate(read_yaml(path)) if path.exists() else Settings()
+    try:
+        settings = Settings.model_validate(read_yaml(path)) if path.exists() else Settings()
+    except ValidationError as e:
+        raise ConfigError(f"Invalid {path}:\n{e}") from e
     # Relative paths in settings.yaml are relative to the project root.
     for field in ("resumes_dir", "data_dir", "config_dir"):
         value: Path = getattr(settings, field)
@@ -257,6 +272,9 @@ def load_settings(path: Path | None = None) -> Settings:
         settings.browser.profile_dir = PROJECT_ROOT / settings.browser.profile_dir
     if not settings.autopilot.profile_dir.is_absolute():
         settings.autopilot.profile_dir = PROJECT_ROOT / settings.autopilot.profile_dir
+    chrome_path = settings.browser.chrome_path
+    if chrome_path is not None and not chrome_path.is_absolute():
+        settings.browser.chrome_path = PROJECT_ROOT / chrome_path
     # `jobbot --model X ...` sets this to compare models without editing settings.yaml.
     if model := os.environ.get("JOBBOT_MODEL"):
         settings.llm.model = model

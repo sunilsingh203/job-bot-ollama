@@ -122,7 +122,7 @@ Review transitions are enforced in `JobStore` by `db.REVIEW_TRANSITIONS`; a refu
 
 | File | Committed? | Contents |
 |---|---|---|
-| `config/settings.example.yaml` | yes | Documented defaults for `llm`, `matching`, `browser`, `scan`, `dashboard` (incl. `browser.screenshots_keep`: newest failure snapshot sets kept, int >= 1, default 50; `dashboard.port`: 1024–65535, default 8501; `dashboard.list_limit`: max rows per dashboard tab, int >= 1, default 200) |
+| `config/settings.example.yaml` | yes | Documented defaults for `llm`, `matching`, `browser`, `scan`, `dashboard` (incl. `browser.screenshots_keep`: newest failure snapshot sets kept, int >= 1, default 50; `browser.chrome_path`: optional path to `chrome.exe` for the plain sign-in window of `jobbot login`, relative to the project root, default unset = auto-detect the standard Windows install folders, checked only when `jobbot login` uses it; `dashboard.port`: 1024–65535, default 8501; `dashboard.list_limit`: max rows per dashboard tab, int >= 1, default 200) |
 | `config/settings.yaml` | **no** | The user's overrides (every key optional); validated by `config.Settings` |
 | `config/searches.yaml` | yes | Indeed searches (`name`, `query`, `location`, `max_pages`, `fromage`, `sort`, `extra_params`) |
 | `config/mnc_companies.txt` | yes | User-maintained MNC list (first source for company type) |

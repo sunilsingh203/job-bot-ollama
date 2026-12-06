@@ -23,6 +23,9 @@ browser:
   profile_dir: browser_profile   # dedicated Chrome profile; sign in once with `jobbot login`
   human_wait_timeout_s: 300   # how long to wait for you to solve a Cloudflare check / sign in
   screenshots_keep: 50        # newest failure screenshot sets (.png + .html) kept in data/screenshots/
+  # chrome_path: C:/Program Files/Google/Chrome/Application/chrome.exe
+  #                           # chrome.exe for the plain sign-in window of `jobbot login`.
+  #                           # Unset: found automatically in the standard Windows install folders.
 
 scan:
   base_url: https://in.indeed.com

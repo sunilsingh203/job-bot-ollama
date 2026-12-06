@@ -8,7 +8,8 @@ When something unexpected happens (page load error, no cards, DOM fallback, empt
 unreadable description, unsolved check) a failure snapshot (PNG + HTML) is saved to
 `data/screenshots/`.
 A page-load error stops the scan; the others skip the page or job and carry on. An unsolved
-check skips the item, but HUMAN_TIMEOUTS_IN_A_ROW_LIMIT of them in a row stop the scan.
+Cloudflare check stops the scan (loading more pages would only add to the block). An unsolved
+sign-in skips the item, but HUMAN_TIMEOUTS_IN_A_ROW_LIMIT of them in a row stop the scan.
 """
 
 from __future__ import annotations
@@ -35,7 +36,12 @@ from jobbot.browser import (
 from jobbot.config import Search, Settings
 from jobbot.db import JobStore
 from jobbot.platforms.indeed import parse
-from jobbot.platforms.indeed.parse import PLATFORM, SEL_CARD_LINK, SEL_DESCRIPTION
+from jobbot.platforms.indeed.parse import (
+    PLATFORM,
+    SEL_CARD_LINK,
+    SEL_DESCRIPTION,
+    SEL_OPEN_CARD,
+)
 from jobbot.text import html_to_text
 
 RESULTS_PER_PAGE_STEP = 10  # Indeed's `start` parameter step
@@ -48,8 +54,15 @@ REASON_DOM_FALLBACK = "dom_fallback"
 REASON_NO_DESCRIPTION = "no_description"
 REASON_HUMAN_TIMEOUT = "human_timeout"
 REASON_JSON_EMPTY = "json_empty"  # job JSON lists no jobs although cards are on the page
-# Unsolved checks/sign-ins in a row (nothing got past a check in between) that stop the scan.
+# Unsolved sign-ins in a row (nothing got past a check in between) that stop the scan.
 HUMAN_TIMEOUTS_IN_A_ROW_LIMIT = 2
+CHALLENGE_STOP_MESSAGE = (
+    "Cloudflare check not solved in time; stopping the scan to protect the Indeed account"
+)
+
+
+class ChallengeNotSolved(HumanActionTimeout):
+    """The Cloudflare check was still showing when the wait ran out. Stops the scan."""
 
 
 @dataclass
@@ -211,7 +224,7 @@ class IndeedScanner:
 
     def _click_and_read(self, jk: str) -> str | None:
         page = self.page
-        already_open = f"vjk={jk}" in page.url
+        already_open = self._is_open(jk)
         before = self._pane_text()
         link = page.locator(f'{SEL_CARD_LINK}[data-jk="{jk}"]').first
         if link.count() == 0:
@@ -232,9 +245,15 @@ class IndeedScanner:
                 page.wait_for_selector(SEL_CARD_LINK, timeout=20000)
                 return text
             text = self._pane_text()
-            if text and (already_open or text != before) and f"vjk={jk}" in page.url:
+            if text and (already_open or text != before) and self._is_open(jk):
                 return text
         return None
+
+    def _is_open(self, jk: str) -> bool:
+        """True if the right-hand pane shows this job: the URL names it, or its card is marked."""
+        if f"vjk={jk}" in self.page.url:
+            return True
+        return self.page.locator(f'{SEL_OPEN_CARD}[data-jk="{jk}"]').count() > 0
 
     def _pane_text(self) -> str:
         loc = self.page.locator(SEL_DESCRIPTION)
@@ -258,14 +277,17 @@ class IndeedScanner:
     def _handle_blockers(self) -> bool:
         """Pause for the user if Indeed shows a check or sign-in. Returns True if it waited."""
         timeout = self.settings.browser.human_wait_timeout_s
-        waited = wait_for_human(
-            self.page,
-            self._blocked_by_challenge,
-            ">>> Indeed is showing a 'Verify you are human' check. Please complete it in the "
-            "Chrome window. The scan continues automatically.",
-            timeout,
-            self.notify,
-        )
+        try:
+            waited = wait_for_human(
+                self.page,
+                self._blocked_by_challenge,
+                ">>> Indeed is showing a 'Verify you are human' check. Please complete it in the "
+                "Chrome window. The scan continues automatically.",
+                timeout,
+                self.notify,
+            )
+        except HumanActionTimeout as e:  # a closed window is told apart by the snapshot
+            raise ChallengeNotSolved(str(e)) from e
         waited |= wait_for_human(
             self.page,
             self._blocked_by_signin,
@@ -282,7 +304,8 @@ class IndeedScanner:
     ) -> Literal["clear", "waited", "skipped"]:
         """`_handle_blockers`, but an unsolved check skips the item instead of stopping the scan.
 
-        Re-raises `HumanActionTimeout` when the run must stop (window closed, or the guard).
+        Re-raises `HumanActionTimeout` when the run must stop (window closed, an unsolved
+        Cloudflare check, or the guard).
         """
         try:
             waited = self._handle_blockers()
@@ -295,10 +318,12 @@ class IndeedScanner:
         snap = self._snapshot(REASON_HUMAN_TIMEOUT)
         if snap.window_closed:
             raise HumanActionTimeout(str(e), snapshot=snap) from e  # stop, as before
+        if isinstance(e, ChallengeNotSolved):
+            raise HumanActionTimeout(CHALLENGE_STOP_MESSAGE, snapshot=snap) from e
         self._timeouts_in_a_row += 1
         if self._timeouts_in_a_row >= HUMAN_TIMEOUTS_IN_A_ROW_LIMIT:
             raise HumanActionTimeout(
-                f"{HUMAN_TIMEOUTS_IN_A_ROW_LIMIT} checks/sign-ins in a row were not solved; "
+                f"{HUMAN_TIMEOUTS_IN_A_ROW_LIMIT} sign-ins in a row were not solved; "
                 "stopping the scan to protect the Indeed account",
                 snapshot=snap,
             ) from e
