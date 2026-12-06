@@ -45,4 +45,7 @@ autopilot:                    # experiment: `jobbot auto ...` (public job feeds 
   daily_apply_limit: 25       # forms filled per day
   submit_wait_s: 600          # attended mode: how long to wait for you to click Submit
   confirm_wait_s: 60          # after the bot clicks Submit: wait for the thank-you page
+  alerts_query: "label:jobbot-alerts newer_than:14d"   # Gmail search for your job-alert emails
+  alerts_max: 200             # emails read per run
+  alerts_find_company_form: true   # look for the same job on the company's Greenhouse/Lever/Ashby board
   profile_dir: browser_profile_ats   # separate Chrome profile for company forms (no logins)

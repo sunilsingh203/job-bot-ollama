@@ -59,6 +59,13 @@ JOB_HOSTS = (
     "remoteok.com",
     "jobicy.com",
     "weworkremotely.com",
+    "linkedin.com",
+    "naukri.com",
+    "wellfound.com",
+    "glassdoor.co.in",
+    "glassdoor.com",
+    "instahyre.com",
+    "foundit.in",
 )
 
 
@@ -195,3 +202,38 @@ def bulk_message(verb: str, result: BulkResult) -> str:
     if result.refused:
         message += ": " + "; ".join(result.refused.values())
     return message
+
+
+# Apply assist: the profile answers shown with copy buttons in the Manual tab.
+ANSWER_KEYS = (
+    ("Full name", "name"),
+    ("First name", "first_name"),
+    ("Last name", "last_name"),
+    ("Email", "email"),
+    ("Phone", "phone"),
+    ("Current location", "current_location"),
+    ("LinkedIn", "linkedin_url"),
+    ("GitHub", "github_url"),
+    ("Portfolio", "portfolio_url"),
+    ("Current company", "current_company"),
+    ("Current title", "current_title"),
+    ("Total experience (years)", "experience"),
+    ("Notice period", "notice_period"),
+    ("Current CTC", "current_ctc"),
+    ("Expected CTC", "expected_ctc"),
+    ("Highest degree", "highest_degree"),
+    ("Graduation year", "graduation_year"),
+    ("Authorised to work in India", "authorized_india"),
+    ("Willing to relocate", "relocate"),
+)
+
+
+def ready_answers(profile) -> list[tuple[str, str]]:
+    """(label, answer) for every profile field that has a value, then custom answers.
+    Only facts from profile.yaml; empty ones are left out (never guessed)."""
+    from jobbot.autopilot.filler import ProfileAnswers  # lazy: keeps view.py import light
+
+    answers = ProfileAnswers(profile)
+    out = [(label, v) for label, key in ANSWER_KEYS if (v := answers.value(key))]
+    out += [(f"Q: {p.pattern}", a) for p, a in answers.custom]
+    return out

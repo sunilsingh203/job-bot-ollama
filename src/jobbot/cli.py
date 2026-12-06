@@ -16,10 +16,15 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from jobbot.autopilot.alerts import ingest
 from jobbot.autopilot.apply import apply_approved, auto_approve, remaining_today
 from jobbot.autopilot.discover import CANDIDATES_FILE, discover, load_candidates
 from jobbot.autopilot.excel import export_applications
-from jobbot.autopilot.fetch import fetch_all, load_companies
+from jobbot.autopilot.fetch import Relevance, fetch_all, load_companies
+from jobbot.autopilot.gmail import TOKEN_FILE as GMAIL_TOKEN_FILE
+from jobbot.autopilot.gmail import Gmail, GmailError, read_eml_dir
+from jobbot.autopilot.gmail import connect as gmail_connect
+from jobbot.autopilot.resolve import BoardFinder
 from jobbot.autopilot.sources import FORM_FILL_PLATFORMS, Feeds
 from jobbot.browser import (
     BrowserError,
@@ -756,11 +761,82 @@ def _one_cycle(settings, companies, library, profile, threshold, do_submit, brow
                 f"{done.waiting} left for you, {done.skipped} skipped"
             )
 
+        def alerts() -> None:
+            if not (settings.data_dir / GMAIL_TOKEN_FILE).exists():
+                return  # Gmail not connected: alert emails are optional
+            _read_alerts(store, settings, companies, eml_dir=None)
+
         _stage("fetch", fetch)
+        _stage("alerts", alerts)
         _stage("decide", lambda: _run_decide(store, settings, limit=None))
         _stage("auto-approve", approve)
         _stage("fill", fill)
         _stage("excel", lambda: _export(store, settings))
+
+
+@auto_app.command("alerts")
+def auto_alerts(
+    connect: Annotated[
+        bool, typer.Option("--connect", help="One-time: allow read-only Gmail access.")
+    ] = False,
+    eml_dir: Annotated[
+        Path | None, typer.Option(help="Read saved .eml files from this folder instead of Gmail.")
+    ] = None,
+    decide: Annotated[bool, typer.Option(help="Run the LLM on new jobs afterwards.")] = False,
+) -> None:
+    """Read your LinkedIn / Indeed / Naukri / Wellfound job-alert emails into jobbot.
+
+    Jobs also posted on the company's own Greenhouse / Lever / Ashby board are stored as
+    that posting (the form filler can apply); the rest go to the dashboard's Manual list.
+    Gmail is read-only and only messages matching autopilot.alerts_query are read.
+    """
+    try:
+        settings = load_settings()
+        companies = load_companies(settings.config_dir)
+    except ConfigError as e:
+        _fail(str(e))
+    if connect:
+        try:
+            gmail_connect(settings.data_dir, notify=_plain)
+        except GmailError as e:
+            _fail(str(e))
+        return
+    with _store(settings) as store:
+        try:
+            _read_alerts(store, settings, companies, eml_dir=eml_dir)
+        except GmailError as e:
+            _fail(str(e))
+        if decide:
+            _run_decide(store, settings, limit=None)
+            _maybe_auto_approve(store, settings)
+
+
+def _read_alerts(store: JobStore, settings: Settings, companies, *, eml_dir: Path | None) -> None:
+    ap = settings.autopilot
+    if eml_dir is not None:
+        messages = list(read_eml_dir(eml_dir))
+        source = f"{len(messages)} .eml files"
+    else:
+        with Gmail(settings.data_dir) as gmail:
+            messages = list(gmail.messages(ap.alerts_query, ap.alerts_max))
+        source = f"{len(messages)} emails matching '{ap.alerts_query}'"
+    console.print(f"Reading job alerts: {source}")
+    with Feeds(delay_s=ap.request_delay_s) as feeds:
+        finder = (
+            BoardFinder(feeds, settings.data_dir, companies)
+            if ap.alerts_find_company_form
+            else None
+        )
+        stats = ingest(messages, store, Relevance(ap), finder, notify=_plain)
+        if finder is not None:
+            finder.save()
+    console.print(
+        f"alerts: {stats.alert_emails} alert emails, {stats.jobs} jobs | "
+        f"{stats.on_company_form} on a company form (auto-apply), {stats.manual} to apply by "
+        f"hand, {stats.known} already known, {stats.filtered} not relevant"
+    )
+    for err in stats.errors[:5]:
+        console.print(f"[yellow]skipped:[/] {escape(err)}")
 
 
 @auto_app.command("undo")

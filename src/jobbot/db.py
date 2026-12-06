@@ -353,6 +353,21 @@ class JobStore:
                 job_id, current, f"job #{job_id} is now `{current}`; not marked failed"
             )
 
+    def close_unreviewed(self, job_id: int, status: str, why: str) -> bool:
+        """Give a just-stored 'new' job a final 'duplicate' or 'filtered_out' status (alert
+        jobs matched to a company posting, or not relevant). Only a 'new' job without a
+        description can change, so a decided or reviewed job is never touched (BR-12).
+        Returns True if the row changed."""
+        if status not in ("duplicate", "filtered_out"):
+            raise ValueError(f"close_unreviewed: status must be duplicate/filtered_out: {status}")
+        cur = self.conn.execute(
+            "UPDATE jobs SET status = ?, error = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'new' AND description IS NULL",
+            (status, why[:1000], _now(), job_id),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
     def reset_failed(self) -> int:
         """Put failed jobs back to 'new' so `jobbot decide` retries them."""
         cur = self.conn.execute(

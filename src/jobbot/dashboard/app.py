@@ -17,13 +17,14 @@ from pathlib import Path
 
 import streamlit as st
 
-from jobbot.config import ConfigError, load_settings
+from jobbot.config import PROFILE_PATH, ConfigError, load_profile, load_settings
 from jobbot.dashboard.view import (
     JobCard,
     bulk_message,
     counts_line,
     job_card,
     md_escape,
+    ready_answers,
     resume_choices,
     safe_job_url,
     yes_no,
@@ -280,16 +281,47 @@ def _review_tab(
         _review_card(card, db_path, library, known)
 
 
-def _manual_tab(store: JobStore, db_path: Path, total: int, limit: int) -> None:
+def _answers_panel(profile_path: Path | None) -> None:
+    """Apply assist: profile.yaml answers with copy buttons, for forms you fill by hand
+    (Indeed / LinkedIn Easy Apply, company sites). Nothing is sent anywhere."""
+    try:
+        answers = ready_answers(load_profile(profile_path))
+    except ConfigError as e:
+        st.caption(md_escape(f"Answers unavailable: {e}"))
+        return
+    with st.expander(f"Answers to copy ({len(answers)} from profile.yaml)"):
+        for label, value in answers:
+            st.text(label)
+            st.code(value, language=None)
+
+
+def _manual_tab(
+    store: JobStore,
+    db_path: Path,
+    total: int,
+    limit: int,
+    library: ResumeLibrary | None,
+    profile_path: Path | None = None,
+) -> None:
     rows = store.list_statuses(["manual"], limit)
-    st.subheader("Apply on the company site")
+    st.subheader("Apply on the job's own site")
+    st.caption(
+        "LinkedIn / Indeed / Naukri jobs from alert emails and remote-board jobs: open the job, "
+        "apply yourself with the resume shown and the answers below, then Mark as applied."
+    )
+    if profile_path is not None:
+        _answers_panel(profile_path)
     if not rows:
         st.text("No manual jobs.")
     _limit_note(len(rows), total)
     for row in rows:
         with st.container(border=True):
             st.text(f"#{row['id']} {row['title']} @ {row['company']} | {row['location'] or '-'}")
-            st.text(f"Resume: {effective_resume(row) or '-'}")
+            resume_id = effective_resume(row)
+            entry = library.get(resume_id) if (library and resume_id) else None
+            st.text(f"Resume: {resume_id or '-'}")
+            if entry is not None:
+                st.code(str(library.path_of(entry)), language=None)
             _job_link(row["url"], safe_job_url(row["url"]), key=f"mlink-{row['id']}")
             st.button(
                 "Mark as applied",
@@ -370,7 +402,9 @@ def _skipped_tab(store: JobStore, limit: int) -> None:
     )
 
 
-def render(db_path: Path, resumes_dir: Path, *, list_limit: int) -> None:
+def render(
+    db_path: Path, resumes_dir: Path, *, list_limit: int, profile_path: Path | None = None
+) -> None:
     """The whole page. One `JobStore` per rerun; no data caching (fresh from the DB)."""
     st.set_page_config(page_title="jobbot review", layout="wide")
     st.title("jobbot review")
@@ -386,7 +420,7 @@ def render(db_path: Path, resumes_dir: Path, *, list_limit: int) -> None:
 
     try:
         with JobStore(db_path) as store:
-            _page(store, db_path, library, known, library_error, list_limit)
+            _page(store, db_path, library, known, library_error, list_limit, profile_path)
     except sqlite3.OperationalError as e:
         if "locked" not in str(e):
             raise
@@ -400,6 +434,7 @@ def _page(
     known: list[str] | None,
     library_error: str | None,
     list_limit: int,
+    profile_path: Path | None = None,
 ) -> None:
     """Header counts and the four tabs, read from one open store."""
     counts = store.counts()
@@ -424,7 +459,7 @@ def _page(
     with review:
         _review_tab(store, db_path, library, known, pending, list_limit)
     with manual_t:
-        _manual_tab(store, db_path, manual, list_limit)
+        _manual_tab(store, db_path, manual, list_limit, library, profile_path)
     with history:
         _history_tab(store, db_path, list_limit)
     with skipped_t:
@@ -441,6 +476,7 @@ def main() -> None:
         settings.data_dir / "jobs.db",
         settings.resumes_dir,
         list_limit=settings.dashboard.list_limit,
+        profile_path=PROFILE_PATH,
     )
 
 

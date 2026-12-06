@@ -39,6 +39,12 @@ _SOURCE_NAMES = {
     "remoteok": "RemoteOK",
     "jobicy": "Jobicy",
     "weworkremotely": "We Work Remotely",
+    "linkedin": "LinkedIn (alert email)",
+    "naukri": "Naukri (alert email)",
+    "wellfound": "Wellfound (alert email)",
+    "glassdoor": "Glassdoor (alert email)",
+    "instahyre": "Instahyre (alert email)",
+    "foundit": "foundit (alert email)",
 }
 
 Notify = Callable[[str], None]

@@ -24,7 +24,7 @@ The developer declared `src/jobbot/autopilot/` and the `jobbot auto ...` command
 Still in force inside the experiment:
 - Everything local. Only official/public job feeds (Greenhouse, Lever, Ashby, SmartRecruiters, Himalayas, Remotive, RemoteOK, Jobicy, We Work Remotely); no logins to job sites, no stored passwords.
 - No CAPTCHA solving, no stealth/undetected browsers, proxies or fingerprint tricks. A CAPTCHA means: skip and leave the job for the user.
-- No bots that log into LinkedIn, Wellfound, Naukri or Indeed (their terms ban automation; research 2026-12-06). Jobs from those sites come later via the user's own alert emails.
+- No bots that log into LinkedIn, Wellfound, Naukri or Indeed (their terms ban automation; research 2026-12-06). Jobs from those sites come in only through the user's own job-alert emails (`jobbot auto alerts`: Gmail API, read-only, one label; tracking links are never followed). A job also posted on the company's Greenhouse/Lever/Ashby board is applied to there.
 - Rule 1 is met by a flag: the filler clicks Submit only with `autopilot.auto_submit: true` (default false) or `--submit`, and only when every required field has a profile answer.
 - Rule 5 stays: answers come only from `profile.yaml` (`custom_answers` included); unknown questions are left empty.
 - Daily cap `autopilot.daily_apply_limit` (default 25).
@@ -252,6 +252,7 @@ jobbot auto fetch [-s source] [--decide]   # read all public job feeds -> data/j
 jobbot auto apply [--limit N] [--submit]   # fill approved company forms; you (or --submit) click Submit
 jobbot auto loop --min-score 75 [--submit] [--every 120]   # unattended: fetch, decide, approve, fill, repeat
 jobbot auto export                     # data/applications.xlsx (also written after every apply/loop cycle)
+jobbot auto alerts [--connect] [--eml-dir DIR] [--decide]   # LinkedIn/Indeed/Naukri/Wellfound alert emails
 jobbot auto undo ID                    # undo an "applied" the autopilot recorded (back to approved)
 ```
 

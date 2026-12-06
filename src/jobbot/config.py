@@ -178,6 +178,10 @@ class AutopilotSettings(BaseModel):
     # After the bot clicks Submit: how long to wait for the thank-you page.
     confirm_wait_s: int = Field(default=60, ge=5)
     profile_dir: Path = Path("browser_profile_ats")  # Chrome profile for company forms
+    # Job-alert emails (LinkedIn / Indeed / Naukri / Wellfound) read from your own Gmail.
+    alerts_query: str = "label:jobbot-alerts newer_than:14d"
+    alerts_max: int = Field(default=200, ge=1)
+    alerts_find_company_form: bool = True  # look for the same job on the company's ATS board
 
 
 class Settings(BaseModel):
