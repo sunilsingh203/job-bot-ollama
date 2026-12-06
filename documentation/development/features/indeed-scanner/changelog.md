@@ -1,5 +1,16 @@
 # Changelog: indeed-scanner
 
+## 2026-12-06: Clearer and safer Cloudflare waits (`documentation/development/changes/2026-12-06-cloudflare-wait`)
+- `browser.wait_for_human` prints `waiting up to M:SS - close the Chrome window to stop` and then `still waiting: M:SS left` every 30 s, so a wait no longer looks frozen (also in `jobbot login`).
+- **Behaviour change (developer, 2026-12-06; partly reverses OQ-4):** an unsolved Cloudflare check now stops the scan (`Cloudflare check not solved in time; stopping the scan to protect the Indeed account`, with the `human_timeout` snapshot). Sign-in timeouts still skip, with the 2-in-a-row guard. BR-3, BR-14, AC-32, AC-37 amended.
+- Chrome starts with its security sandbox on (`chromium_sandbox=True`), which removes the `--no-sandbox` warning bar. Not an attempt to get past Cloudflare.
+- Tests: `tests/test_browser.py` (countdown, launch options); scanner timeout tests now use a fake sign-in page (`signin_urls` / `signin_jobs` in `tests/fakes.py`) for the skip path, plus `test_unsolved_challenge_stops_scan`.
+
+## 2026-12-02: Read descriptions from Indeed's new job pane (`documentation/development/changes/2026-12-02-indeed-description-pane`)
+- Indeed's pane no longer has `#jobDescriptionText`; every description failed (`0 descriptions read`). `parse.SEL_DESCRIPTION` now also matches `.simple-job-description-html`; the old id still works.
+- V-6: the pane is accepted for a job when the URL has `vjk={jk}` **or** that job's card carries the new open-card marker `parse.SEL_OPEN_CARD` (`.vjs-highlight a[data-jk]`). Clicking, pacing, waits and snapshots are unchanged.
+- Spec: AC-7, AC-12 (now with fake-page tests), V-6, "Observed 2026-12-02". Tests: synthetic fixture `tests/fixtures/indeed/job_pane_new.html`, 2 parse tests, 3 scanner tests.
+
 ## 2026-11-29: Review remediation (`changes/google-sign-in/review.md`)
 - **F-1:** the `jobbot login` instructions and the README tell you to decline Chrome's "turn on sync" / "sign in to Chrome" offer (BR-18).
 - **F-2:** the step 0 record now says what the developer confirmed ("Continue with Google", no error) in `customer/indeed-observations.md` and ADR-0008.

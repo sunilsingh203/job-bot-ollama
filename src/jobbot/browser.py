@@ -39,6 +39,8 @@ MAX_KEY_CHARS = 32
 _REASON_RE = re.compile(r"[a-z][a-z_]*")
 _STEM_RE = re.compile(r"\d{8}-\d{6}-\d{3}_[a-z][a-z_]*(?:_[A-Za-z0-9]{1,32})?")
 _SNAPSHOT_SUFFIXES = (".png", ".html")
+WAIT_POLL_S = 2  # how often wait_for_human looks at the page
+WAIT_REMINDER_S = 30  # how often it prints the time left, so a long wait never looks frozen
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,9 @@ def open_browser(settings: BrowserSettings) -> Iterator[tuple[BrowserContext, Pa
                 str(settings.profile_dir),
                 channel=settings.channel,
                 headless=False,
+                # Playwright starts Chrome with --no-sandbox unless told otherwise; keep
+                # Chrome's own security sandbox on (it protects the PC from web pages).
+                chromium_sandbox=True,
                 viewport={"width": 1366, "height": 900},
             )
         except PlaywrightError as e:
@@ -122,24 +127,40 @@ def wait_for_human(
     timeout_s: float,
     notify: Notify,
 ) -> bool:
-    """If `blocked(page)`, show `message` and poll until it clears. Returns True if it waited."""
+    """If `blocked(page)`, show `message` and poll until it clears. Returns True if it waited.
+
+    Only looks at the page (never clicks or types). Prints the time left every
+    `WAIT_REMINDER_S`, and says that closing the window stops the wait.
+    """
     if not _safe(blocked, page):
         return False
     notify(message)
+    notify(f"  waiting up to {_mmss(timeout_s)} - close the Chrome window to stop")
     try:
         page.bring_to_front()
     except PlaywrightError:
         pass
-    deadline = time.monotonic() + timeout_s
+    start = time.monotonic()
+    deadline = start + timeout_s
+    next_reminder = start + WAIT_REMINDER_S
     while time.monotonic() < deadline:
-        time.sleep(2)
+        time.sleep(WAIT_POLL_S)
         if page.is_closed():
             raise HumanActionTimeout("The browser window was closed.")
         if not _safe(blocked, page):
             notify("Thanks - continuing.")
-            time.sleep(2)
+            time.sleep(WAIT_POLL_S)
             return True
+        now = time.monotonic()
+        if next_reminder <= now < deadline:
+            notify(f"  still waiting: {_mmss(deadline - now)} left")
+            next_reminder += WAIT_REMINDER_S
     raise HumanActionTimeout(f"Still blocked after {timeout_s:.0f}s: {message}")
+
+
+def _mmss(seconds: float) -> str:
+    total = max(0, round(seconds))
+    return f"{total // 60}:{total % 60:02d}"
 
 
 def _safe(check: Callable[[Page], bool], page: Page) -> bool:

@@ -266,7 +266,13 @@ def test_open_browser_launch_args_unchanged(tmp_path, monkeypatch):
     assert launches == [
         (
             (str(tmp_path / "profile"),),
-            {"channel": "chrome", "headless": False, "viewport": {"width": 1366, "height": 900}},
+            {
+                "channel": "chrome",
+                "headless": False,
+                # Chrome's own security sandbox on (2026-12-06, changes/2026-12-06-cloudflare-wait).
+                "chromium_sandbox": True,
+                "viewport": {"width": 1366, "height": 900},
+            },
         )
     ]
 
