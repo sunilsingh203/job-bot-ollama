@@ -44,10 +44,24 @@ class SourceError(RuntimeError):
     """A feed could not be read (HTTP error, timeout, unexpected JSON)."""
 
 
+_BLOCK_TAGS = [
+    "p", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "table",
+    "section", "article", "blockquote", "pre", "header", "footer", "dd", "dt",
+]  # fmt: skip
+
+
 def html_to_text(raw: str | None) -> str:
     if not raw:
         return ""
-    text = BeautifulSoup(html.unescape(raw), "html.parser").get_text("\n")
+    soup = BeautifulSoup(html.unescape(raw), "html.parser")
+    # New lines only at block boundaries, so inline tags (<b>, <a>, <span>) don't split
+    # sentences: "As an <b>IT Engineer</b>, you" stays one line.
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+    for block in soup.find_all(_BLOCK_TAGS):
+        block.insert_before("\n")
+        block.insert_after("\n")
+    text = soup.get_text("")
     lines = [" ".join(line.split()) for line in text.splitlines()]
     out: list[str] = []
     for line in lines:

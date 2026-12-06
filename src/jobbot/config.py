@@ -107,10 +107,16 @@ class AutopilotSettings(BaseModel):
             r"\bdeveloper\b",
             r"\bsde\b",
             r"\bengineer\b.*\b(backend|back-end|java|platform|cloud|devops|software|full.?stack)",
-            r"\b(backend|back-end|java|devops|cloud|site reliability|sre|full.?stack)\b.*engineer",
+            r"\b(backend|back-end|java|devops|cloud|site reliability|reliability|sre|full.?stack"
+            r"|platform|data|sdk|infrastructure|infra|qa|test|automation|forward deployed"
+            r"|python|golang|go)\b.*engineer",
             r"\bjava\b",
             r"\bdevops\b",
-            r"\bgraduate\b|\bnew grad\b|\bfresher\b|\btrainee\b|\bintern\b",
+            # interns / freshers only in tech roles ("Legal Intern" is not a fit)
+            r"\b(software|sde|developer|engineer\w*|backend|java|devops|cloud|tech\w*)\b.*"
+            r"\b(graduate|new grad|fresher|trainee|intern(ship)?)\b",
+            r"\b(graduate|new grad|fresher|trainee|intern(ship)?)\b.*"
+            r"\b(software|sde|developer|engineer\w*|backend|java|devops|cloud|tech\w*)\b",
         ]
     )
     # ... and none of these.
@@ -118,8 +124,17 @@ class AutopilotSettings(BaseModel):
         default_factory=lambda: [
             r"\b(senior|sr\.?|staff|principal|lead|manager|head|director|architect|vp)\b",
             r"\b(sales|account executive|recruiter|marketing|designer|android|ios)\b",
-            r"\b(sde|swe|engineer|developer)\s*[-–]?\s*(iii|iv|v|3|4|5)\b",  # senior levels
-            r"\b([5-9]|1\d)\s*[-–+]\s*\d*\s*(years|yrs)",  # "6-12 years" in the title
+            # levels above entry for ~1 year of experience (edit if you grow!)
+            r"\b(sde|swe|engineer|developer)\s*[-–]?\s*(ii|iii|iv|v|2|3|4|5)\b",
+            r"\b(expert|intermediate|engineering management)\b",
+            r"\b([3-9]|1\d)\s*[-–+]\s*\d*\s*(years|yrs)",  # "6-12 years" in the title
+            # not software development, even if called "developer"
+            r"\b(content|training|academic|instructional|business|wordpress|magento|shopify"
+            r"|salesforce|appian|servicenow|sap)\s+developer\b",
+            r"\b(talent|legal|recruit\w*|customer support|support|content|product manag\w*"
+            r"|hr|finance|accounting|operations|audit)\b.*\b(intern|trainee)\b",
+            # a country other than India in the title: "Intern 2027 (USA)"
+            r"\((usa|us|u\.s\.|uk|canada|emea|latam|europe|turkey|mexico|brazil)\b",
         ]
     )
     # Location kept if it mentions one of these, or the job is remote and open to the country.
@@ -158,9 +173,10 @@ class AutopilotSettings(BaseModel):
     # The filler clicks Submit itself only when this is true (CLAUDE.md rule 1: default false).
     auto_submit: bool = False
     daily_apply_limit: int = Field(default=25, ge=0)  # forms filled per day by `jobbot auto apply`
-    submit_wait_s: int = Field(
-        default=600, ge=10
-    )  # how long the filler waits for you to click Submit
+    # Attended mode: how long the filler waits for you to click Submit.
+    submit_wait_s: int = Field(default=600, ge=10)
+    # After the bot clicks Submit: how long to wait for the thank-you page.
+    confirm_wait_s: int = Field(default=60, ge=5)
     profile_dir: Path = Path("browser_profile_ats")  # Chrome profile for company forms
 
 

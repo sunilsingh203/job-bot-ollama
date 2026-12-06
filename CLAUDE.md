@@ -252,6 +252,7 @@ jobbot auto fetch [-s source] [--decide]   # read all public job feeds -> data/j
 jobbot auto apply [--limit N] [--submit]   # fill approved company forms; you (or --submit) click Submit
 jobbot auto loop --min-score 75 [--submit] [--every 120]   # unattended: fetch, decide, approve, fill, repeat
 jobbot auto export                     # data/applications.xlsx (also written after every apply/loop cycle)
+jobbot auto undo ID                    # undo an "applied" the autopilot recorded (back to approved)
 ```
 
 Planned: `jobbot fill` (fill approved jobs, stop before submit), `pytest -m llm`.

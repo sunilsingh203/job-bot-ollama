@@ -139,7 +139,7 @@ def _apply_one(
         stats.skipped += 1
         _note_tried(store, row["id"], f"skipped: resume '{resume_id}' not found")
         return
-    form_url = apply_url(row["platform"], row["url"] or "")
+    form_url = apply_url(row["platform"], row["url"] or "", row["job_key"])
     notify(f"    {form_url}\n    resume: {resume_id}")
     try:
         page = ctx.new_page()
@@ -167,7 +167,7 @@ def _apply_one(
         notify(f"    {summary}")
         if unattended:
             outcome, clicked = _unattended_submit(
-                page, form, result.complete, submit_myself, notify
+                page, form, result.complete, submit_myself, s, notify
             )
         else:
             outcome, clicked = _attended_submit(
@@ -191,30 +191,31 @@ def _attended_submit(
         why = "check the form" if complete else "fill the missing answers"
         notify(
             f"    -> {why}, then click Submit in the window "
-            f"(waiting up to {s.submit_wait_s // 60} min; close the tab to skip this job)"
+            f"(waiting up to {_duration(s.submit_wait_s)}; close the tab to skip this job)"
         )
     return wait_for_confirmation(page, form, s.submit_wait_s), clicked
 
 
-UNATTENDED_CONFIRM_S = 60  # wait for the thanks page after clicking Submit
+def _duration(seconds: int) -> str:
+    return f"{seconds} s" if seconds < 60 else f"{seconds // 60} min"
 
 
 def _unattended_submit(
-    page, form: FormPage, complete: bool, submit: bool, notify: Notify
+    page, form: FormPage, complete: bool, submit: bool, s: AutopilotSettings, notify: Notify
 ) -> tuple[str, bool]:
     if not complete:
         notify("    needs your answers: left approved for you (jobbot auto apply)")
-        return "left", False
+        return "left:needs your answers", False
     if not submit:
         notify("    auto_submit is off: left filled-in for you")
-        return "left", False
+        return "left:auto_submit is off - submit it yourself", False
     if captcha_showing(page):
         notify("    CAPTCHA showing: skipped (never solved by the bot)")
-        return "left", False
+        return "left:CAPTCHA - apply yourself", False
     if not click_submit(page):
         notify("    could not click Submit: left for you")
-        return "left", False
-    outcome = wait_for_confirmation(page, form, UNATTENDED_CONFIRM_S)
+        return "left:could not click Submit - apply yourself", False
+    outcome = wait_for_confirmation(page, form, s.confirm_wait_s)
     if outcome != "confirmed" and captcha_showing(page):
         notify("    CAPTCHA appeared after Submit: left for you")
     return outcome, True
@@ -238,7 +239,9 @@ def _finish(
         notify("    tab closed: skipped (job stays approved)")
         return
     stats.waiting += 1
-    if clicked:
+    if outcome.startswith("left:"):  # say why in the "Needs you" sheet
+        _note_tried(store, job_id, f"{outcome.removeprefix('left:')} | {summary}")
+    elif clicked:
         # Submit was clicked but no confirmation was seen: the application may or may not
         # have gone through. Say so, so the user checks before applying again.
         _note_tried(

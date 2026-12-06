@@ -22,6 +22,20 @@ _OTHER_REGION = re.compile(
     re.IGNORECASE,
 )
 _INDIA_REGION = re.compile(r"\b(india|apac|asia)\b", re.IGNORECASE)
+# Job text that locks a "remote / worldwide" job to another region (feeds' region field is
+# not reliable): "must be based in the US", "US-only", "open to candidates in Canada".
+_REGION = (
+    r"(us|usa|u\.s\.|united states|canada|uk|united kingdom|europe|eu|latam|mexico|turkey"
+    r"|brazil|chile|colombia|argentina|germany|poland|australia|north america)"
+)
+_REGION_LOCK = re.compile(
+    rf"(must|need to|required to|should)\s+(be\s+)?(based|located|reside|live|residing)"
+    rf"\s+(in|within)\s+(the\s+)?{_REGION}\b"
+    rf"|\b{_REGION}[\s-]+only\b"
+    rf"|\bonly\s+(open\s+to|accepting|hiring)\b.{{0,40}}\b{_REGION}\b"
+    rf"|\b(authori[sz]ed|eligible)\s+to\s+work\s+in\s+(the\s+)?{_REGION}\b",
+    re.IGNORECASE,
+)
 
 Notify = Callable[[str], None]
 
@@ -56,8 +70,17 @@ class Relevance:
             return False
         return bool(_OPEN_REMOTE.search(where))
 
+    @staticmethod
+    def region_locked(job: Job) -> bool:
+        """A remote job whose own text limits it to another region (and never says India)."""
+        text = job.description[:20000]
+        return bool(_REGION_LOCK.search(text)) and not re.search(r"\bindia\b", text, re.I)
+
     def __call__(self, job: Job) -> bool:
-        return self.title_ok(job.title) and self.location_ok(job)
+        if not (self.title_ok(job.title) and self.location_ok(job)):
+            return False
+        in_india = any(p.search(job.location.lower()) for p in self.places)
+        return in_india or not self.region_locked(job)
 
 
 def load_companies(config_dir: Path) -> dict[str, list[str]]:
@@ -108,6 +131,10 @@ def store_job(store: JobStore, job: Job) -> str | None:
     assert job.platform and job.job_key
     if not job.description.strip():
         return None  # nothing for the LLM to read; not stored (it would sit as `new` forever)
+    if store.get_by_key(job.platform, job.job_key) is None and store.same_job_elsewhere(
+        job.title, job.company
+    ):
+        return "duplicate"  # the same job already came in from another feed; not stored
     if not store.upsert_listing(job, snippet=None, search_name=f"auto:{job.platform}"):
         return None
     row = store.get_by_key(job.platform, job.job_key)

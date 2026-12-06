@@ -607,6 +607,18 @@ class JobStore:
             "SELECT * FROM jobs WHERE platform = ? AND job_key = ?", (platform, job_key)
         ).fetchone()
 
+    def same_job_elsewhere(self, title: str, company: str) -> bool:
+        """True if a job with this title at this company is already stored (from any feed).
+        Case- and space-insensitive; empty titles never match."""
+        t, c = " ".join(title.lower().split()), " ".join(company.lower().split())
+        if not t or not c:
+            return False
+        row = self.conn.execute(
+            "SELECT 1 FROM jobs WHERE lower(trim(title)) = ? AND lower(trim(company)) = ? LIMIT 1",
+            (t, c),
+        ).fetchone()
+        return row is not None
+
     def needs_description(self, platform: str, job_key: str) -> bool:
         row = self.get_by_key(platform, job_key)
         return row is not None and row["description"] is None

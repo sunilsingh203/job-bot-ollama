@@ -114,7 +114,8 @@ def settings():
 
 
 def test_html_to_text_unescapes_and_strips_tags():
-    assert html_to_text("&lt;p&gt;Hi &lt;b&gt;there&lt;/b&gt;&lt;/p&gt;") == "Hi\nthere"
+    assert html_to_text("&lt;p&gt;Hi &lt;b&gt;there&lt;/b&gt;&lt;/p&gt;") == "Hi there"
+    assert html_to_text("<p>One</p><p>Two<br>Three</p>") == "One\n\nTwo\nThree"
     assert html_to_text(None) == ""
 
 
@@ -375,8 +376,9 @@ def test_unattended_submit_rules(monkeypatch, complete, submit, captcha, clicked
     monkeypatch.setattr(mod, "captcha_showing", lambda page: captcha)
     monkeypatch.setattr(mod, "click_submit", lambda page: clicks.append(True) or clicked)
     monkeypatch.setattr(mod, "wait_for_confirmation", lambda page, form, t: "confirmed")
-    outcome, clicked = mod._unattended_submit(None, None, complete, submit, lambda m: None)
-    assert outcome == expected
+    s = AutopilotSettings()
+    outcome, clicked = mod._unattended_submit(None, None, complete, submit, s, lambda m: None)
+    assert outcome.split(":")[0] == expected
     assert clicked is (expected == "confirmed")
     assert bool(clicks) == (complete and submit and not captcha)
 
@@ -710,3 +712,100 @@ def test_closed_browser_stops_the_run(store, monkeypatch):
     mod.apply_approved(None, store, None, make_profile(), AutopilotSettings(),
                        unattended=True, notify=lambda m: None)  # fmt: skip
     assert len(calls) == 1
+
+
+def test_placeholder_select_and_required_consent_block_submit():
+    """E2E findings: covered by collector JS (placeholder) and fill_form (consent); here the
+    pure part: a required consent box makes the result incomplete."""
+    from jobbot.autopilot.filler import FillResult
+
+    r = FillResult(resume_uploaded=True, unanswered=["I agree (consent: tick it yourself)"])
+    assert r.complete is False
+
+
+# ------------------------------------------------------------------ live dry-run fixes
+
+
+@pytest.mark.parametrize(
+    ("title", "kept"),
+    [
+        ("Talent Acquisition Intern", False),
+        ("Legal Intern", False),
+        ("Customer Support Intern", False),
+        ("Software Engineering Intern", True),
+        ("SDE Intern", True),
+        ("Graduate Software Engineer", True),
+        ("Platform Engineer", True),
+        ("Data Engineer", True),
+        ("SDK Engineer - Python", True),
+        ("Forward Deployed Engineer", True),
+        ("SDE II", False),
+        ("Software Engineer II", False),
+        ("Training Content Developer", False),
+        ("WordPress Developer", False),
+        ("Solutions Engineer Intern 2027 (USA)", False),
+        ("Backend Developer", True),
+    ],
+)
+def test_title_filter_live_cases(title, kept):
+    assert Relevance(AutopilotSettings()).title_ok(title) is kept
+
+
+@pytest.mark.parametrize(
+    ("text", "locked"),
+    [
+        ("Remote role. You must be based in the US.", True),
+        ("This is a US-only position.", True),
+        ("Only open to candidates in Canada or Mexico.", True),
+        ("Candidates must be authorized to work in the United States.", True),
+        ("Remote across APAC including India.", False),
+        ("Work from anywhere. Async team.", False),
+    ],
+)
+def test_remote_job_locked_to_another_region(text, locked):
+    job = Job(title="Backend Developer", location="Remote - Anywhere in the World",
+              remote=True, description=text)  # fmt: skip
+    assert Relevance.region_locked(job) is locked
+    assert Relevance(AutopilotSettings())(job) is (not locked)
+
+
+def test_same_job_from_two_feeds_is_stored_once(store):
+    a = Job(platform="greenhouse", job_key="stripe:1", title="Software Engineer",
+            company="Stripe", description="jd one")  # fmt: skip
+    b = Job(platform="weworkremotely", job_key="x-1", title="Software  engineer",
+            company="stripe", description="jd two, other text")  # fmt: skip
+    assert store_job(store, a) == "new"
+    assert store_job(store, b) == "duplicate"
+    assert store.get_by_key("weworkremotely", "x-1") is None
+
+
+def test_greenhouse_apply_url_uses_embed_form():
+    url = apply_url("greenhouse", "https://stripe.com/jobs/listing/x/123", "stripe:7041234")
+    assert url == "https://job-boards.greenhouse.io/embed/job_app?for=stripe&token=7041234"
+    odd = apply_url("greenhouse", "https://job-boards.greenhouse.io/a/jobs/1", "a b:1")
+    assert odd == "https://job-boards.greenhouse.io/a/jobs/1"  # unsafe slug: keep the URL
+
+
+@pytest.mark.parametrize(
+    ("label", "answer"),
+    [
+        ("Full Legal Name*", "Test Person"),
+        ("What is your expected fixed CTC?", "8 LPA"),
+        ("Current Company", "Test Co"),
+        ("Have you worked directly with a founder at your current employer?", None),
+    ],
+)
+def test_more_answer_rules(label, answer):
+    assert ProfileAnswers(make_profile(current_company="Test Co")).answer(label) == answer
+
+
+def test_new_thank_you_message_confirms_even_if_job_ad_had_one():
+    from jobbot.autopilot.filler import submitted
+
+    ad = "About us. Thank you for applying to our roles! Submit Application"
+    page = FakePage("https://jobs.ashbyhq.com/s/1/application", ad, 1)
+    form = _form(page)
+    page.buttons = 0
+    assert submitted(page, form) is False  # same old wording, button just re-rendered
+    page.text = "Thanks for applying, Test! Your application was submitted."
+    assert submitted(page, form) is True
