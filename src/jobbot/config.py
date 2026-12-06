@@ -82,12 +82,91 @@ class DashboardSettings(BaseModel):
     list_limit: int = Field(default=200, ge=1)  # max rows shown per tab (no paging)
 
 
+class AutopilotSettings(BaseModel):
+    """Experiment (2026-12-06): job feeds + company-form filler. See features/autopilot."""
+
+    # Feeds that `jobbot auto fetch` reads. Company boards come from config/companies.yaml.
+    sources: list[str] = Field(
+        default_factory=lambda: [
+            "greenhouse",
+            "lever",
+            "ashby",
+            "smartrecruiters",
+            "keka",
+            "himalayas",
+            "remotive",
+            "remoteok",
+            "jobicy",
+            "weworkremotely",
+        ]
+    )
+    # A job is kept only if its title matches one of these (case-insensitive regex) ...
+    title_include: list[str] = Field(
+        default_factory=lambda: [
+            r"\bsoftware\b",
+            r"\bdeveloper\b",
+            r"\bsde\b",
+            r"\bengineer\b.*\b(backend|back-end|java|platform|cloud|devops|software|full.?stack)",
+            r"\b(backend|back-end|java|devops|cloud|site reliability|sre|full.?stack)\b.*engineer",
+            r"\bjava\b",
+            r"\bdevops\b",
+            r"\bgraduate\b|\bnew grad\b|\bfresher\b|\btrainee\b|\bintern\b",
+        ]
+    )
+    # ... and none of these.
+    title_exclude: list[str] = Field(
+        default_factory=lambda: [
+            r"\b(senior|sr\.?|staff|principal|lead|manager|head|director|architect|vp)\b",
+            r"\b(sales|account executive|recruiter|marketing|designer|android|ios)\b",
+            r"\b(sde|swe|engineer|developer)\s*[-–]?\s*(iii|iv|v|3|4|5)\b",  # senior levels
+            r"\b([5-9]|1\d)\s*[-–+]\s*\d*\s*(years|yrs)",  # "6-12 years" in the title
+        ]
+    )
+    # Location kept if it mentions one of these, or the job is remote and open to the country.
+    locations_include: list[str] = Field(
+        default_factory=lambda: [
+            "india",
+            "bengaluru",
+            "bangalore",
+            "hyderabad",
+            "pune",
+            "chennai",
+            "mumbai",
+            "gurugram",
+            "gurgaon",
+            "noida",
+            "delhi",
+            "kolkata",
+            "ahmedabad",
+            "kochi",
+            "jaipur",
+            "indore",
+            "coimbatore",
+            "thiruvananthapuram",
+            "trivandrum",
+            "chandigarh",
+        ]
+    )
+    remote_worldwide_ok: bool = True  # keep "Remote - anywhere/worldwide/APAC" jobs
+    request_delay_s: float = 1.0  # pause between feed requests (be polite)
+    max_new_per_run: int = 300  # cap on new jobs stored per `jobbot auto fetch`
+    # Jobs the LLM scores at or above this are approved without the dashboard. None = always
+    # review by hand in the dashboard.
+    auto_approve_min_score: int | None = None
+    # The filler clicks Submit itself only when this is true (CLAUDE.md rule 1: default false).
+    auto_submit: bool = False
+    daily_apply_limit: int = 25  # forms filled per day by `jobbot auto apply`
+    submit_wait_s: int = 600  # how long the filler waits for you to click Submit
+    profile_dir: Path = Path("browser_profile_ats")  # Chrome profile for company forms
+
+
 class Settings(BaseModel):
     llm: LLMSettings = Field(default_factory=LLMSettings)
     matching: MatchingSettings = Field(default_factory=MatchingSettings)
     browser: BrowserSettings = Field(default_factory=BrowserSettings)
     scan: ScanSettings = Field(default_factory=ScanSettings)
     dashboard: DashboardSettings = Field(default_factory=DashboardSettings)
+    autopilot: AutopilotSettings = Field(default_factory=AutopilotSettings)
     resumes_dir: Path = RESUMES_DIR
     data_dir: Path = DATA_DIR
     config_dir: Path = CONFIG_DIR
@@ -152,6 +231,8 @@ def load_settings(path: Path | None = None) -> Settings:
             setattr(settings, field, PROJECT_ROOT / value)
     if not settings.browser.profile_dir.is_absolute():
         settings.browser.profile_dir = PROJECT_ROOT / settings.browser.profile_dir
+    if not settings.autopilot.profile_dir.is_absolute():
+        settings.autopilot.profile_dir = PROJECT_ROOT / settings.autopilot.profile_dir
     # `jobbot --model X ...` sets this to compare models without editing settings.yaml.
     if model := os.environ.get("JOBBOT_MODEL"):
         settings.llm.model = model

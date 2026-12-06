@@ -48,12 +48,6 @@ Entry format:
 - **Evidence:** `src/jobbot/platforms/indeed/scanner.py`; indeed-scanner Open questions.
 - **Seen:** 2× (last 2026-11-29: review-dashboard remediation copied the port bounds 1024/65535 into `cli.py`; caught by Claude, moved to `config.DASHBOARD_PORT_MIN/MAX`) · **Clean streak:** 0/3
 
-## M-005: Wrote files before creating the work's branch
-- **Mistake:** started a docs change by writing `templates/feature-readme.md` on `develop`, then created `docs/developer-readme`. ADR-0006 says to branch before the first file.
-- **Why it matters:** work done on `develop` or `main` by accident can end up committed there without a PR, or mixed with other work.
-- **How to avoid:** the first tool call of any new Lane A/B/C (or docs) piece of work is the branch step: `git status`, fetch, update `develop`, `git switch -c <branch>`. Only then write files.
-- **Evidence:** 2026-11-28, the developer-README workflow change (caught by Claude; the file was untracked and moved to the branch).
-- **Seen:** 1× (last 2026-11-28) · **Clean streak:** 2/3 (2026-11-28: review-dashboard, branch created before the README/spec; 2026-12-06: apply-assist plan written on `feature/apply-assist`)
 
 ## M-006: URL/host checks done by string suffix on a parsed hostname
 - **Mistake:** `safe_indeed_url` accepted `https://evil.com\.indeed.com/x`: `urlsplit` keeps the `\` in the hostname, the `.indeed.com` suffix matched, but browsers read `\` as `/` and open `evil.com`.
@@ -68,3 +62,10 @@ Entry format:
 - **How to avoid:** when adding a rule about who may change a column, grep every `UPDATE jobs` in `db.py`, list each one in the plan with its guard (or why none is needed), and test each.
 - **Evidence:** `src/jobbot/db.py:327-332`; review-dashboard review F-3 (2026-11-29).
 - **Seen:** 1× (last 2026-11-29) · **Clean streak:** 0/3
+
+## M-008: Added a Co-Authored-By trailer to a commit
+- **Mistake:** the apply-assist docs commit got a `Co-Authored-By: Claude ...` trailer from the harness's attribution reminder, although the developer wants no trailer and no "Claude" in commit messages.
+- **Why it matters:** commit history the developer doesn't want; amending is only safe before a push.
+- **How to avoid:** before every `git commit`, write the message with no trailer and no "Claude"; the developer's preference overrides the harness attribution reminder. Check with `git log -1 --format=%B` before any push.
+- **Evidence:** 2026-12-06, apply-assist docs commit (caught by Claude, amended before push to `4e1fde2`).
+- **Seen:** 1× (last 2026-12-06) · **Clean streak:** 1/3 (2026-12-06: autopilot commit, no trailer)

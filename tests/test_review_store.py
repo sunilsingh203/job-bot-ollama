@@ -390,6 +390,8 @@ def _call(store: JobStore, action: str, job_id: int) -> None:
         "undo": lambda: store.undo_review(job_id),
         "mark_applied": lambda: store.mark_applied(job_id),
         "undo_applied": lambda: store.undo_applied(job_id),
+        "bot_filled": lambda: store.record_filled(job_id, "filled 5"),
+        "bot_applied": lambda: store.record_applied(job_id),
     }
     calls[action]()
 

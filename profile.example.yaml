@@ -8,3 +8,28 @@ open_to_relocate: true
 notice_period_days: 30
 current_ctc_lpa: null
 expected_ctc_lpa: null
+
+# ---- Form answers (used by `jobbot auto apply` / `auto loop`). Leave out what you don't know:
+# a question with no answer here is left empty for you, never guessed.
+email: you@example.com
+phone: "+91 90000 00000"
+# first_name / last_name: taken from `name` unless set
+linkedin_url: https://www.linkedin.com/in/your-handle
+github_url: https://github.com/your-handle
+portfolio_url: null
+current_company: null
+current_title: null
+country: India
+highest_degree: "B.Tech"
+graduation_year: 2025
+authorized_to_work_in_india: true
+needs_visa_sponsorship: false
+# Your own answers for company-specific questions. `match` is a regex on the question text;
+# the first match wins and beats the built-in rules above.
+custom_answers:
+  - match: "relative|family member.*(work|employ)"
+    answer: "No"
+  - match: "previously (been )?(employed|worked)"
+    answer: "No"
+  - match: "background (check|verification)"
+    answer: "Yes"

@@ -154,6 +154,9 @@ REVIEW_TRANSITIONS: dict[str, tuple[frozenset[str], str]] = {
     "undo": (frozenset({"approved", "rejected"}), "pending_review"),  # T-4
     "mark_applied": (frozenset({"manual"}), "applied"),  # T-5
     "undo_applied": (frozenset({"applied"}), "manual"),  # T-5b (+ latest event check)
+    # Autopilot experiment (2026-12-06): the company-form filler.
+    "bot_filled": (frozenset({"approved"}), "approved"),  # form filled; waiting for Submit
+    "bot_applied": (frozenset({"approved"}), "applied"),  # confirmation page seen
 }
 
 _ACTION_WORDS = {
@@ -163,6 +166,8 @@ _ACTION_WORDS = {
     "undo": "undo its review",
     "mark_applied": "mark it applied",
     "undo_applied": "undo its applied mark",
+    "bot_filled": "record a filled form",
+    "bot_applied": "mark it applied",
 }
 
 
@@ -488,6 +493,53 @@ class JobStore:
             return {"review_note": None}, effective_resume(row)
 
         return self._review(job_id, "undo_applied", plan)
+
+    def record_filled(self, job_id: int, note: str) -> sqlite3.Row:
+        """approved -> approved: the autopilot filled the form (note = what it filled/left)."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            return {"review_note": note[:REVIEW_NOTE_MAX_CHARS]}, effective_resume(row)
+
+        return self._review(job_id, "bot_filled", plan)
+
+    def record_applied(self, job_id: int, note: str | None = None) -> sqlite3.Row:
+        """approved -> applied: the confirmation page was seen after Submit."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            clean = None if note is None else note[:REVIEW_NOTE_MAX_CHARS]
+            return {"review_note": clean}, effective_resume(row)
+
+        return self._review(job_id, "bot_applied", plan)
+
+    def actions_today(self, actions: Collection[str]) -> int:
+        """How many events with these actions were logged today (local date)."""
+        today = datetime.now().date().isoformat()
+        marks = ",".join("?" * len(actions))
+        row = self.conn.execute(
+            f"SELECT COUNT(*) FROM job_events WHERE action IN ({marks}) AND created_at >= ?",
+            (*actions, today),
+        ).fetchone()
+        return int(row[0])
+
+    def approved_for(
+        self, platforms: Collection[str], limit: int, *, untried_only: bool = False
+    ) -> list[sqlite3.Row]:
+        """Approved jobs on these platforms, oldest approval first. ``untried_only`` leaves
+        out jobs the filler already tried (they wait for the user)."""
+        marks = ",".join("?" * len(platforms))
+        untried = (
+            " AND NOT EXISTS (SELECT 1 FROM job_events e WHERE e.job_id = jobs.id "
+            "AND e.action = 'bot_filled')"
+            if untried_only
+            else ""
+        )
+        return list(
+            self.conn.execute(
+                f"SELECT * FROM jobs WHERE status = 'approved' AND platform IN ({marks})"
+                f"{untried} ORDER BY reviewed_at, id LIMIT ?",
+                (*platforms, limit),
+            )
+        )
 
     def approve_many(
         self,

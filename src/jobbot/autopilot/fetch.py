@@ -1,0 +1,165 @@
+"""Read every configured feed, keep relevant jobs, store new ones as `new` for `decide`."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from jobbot.autopilot.sources import BOARD_PLATFORMS, FEED_PLATFORMS, Feeds, SourceError
+from jobbot.config import AutopilotSettings, ConfigError, read_yaml
+from jobbot.db import JobStore, ReviewError
+from jobbot.models import Job
+
+COMPANIES_FILE = "companies.yaml"
+# Remote jobs whose location says one of these are open to someone in India.
+_OPEN_REMOTE = re.compile(
+    r"worldwide|anywhere|global|\bapac\b|\basia\b|\bindia\b|\bin\b", re.IGNORECASE
+)
+
+Notify = Callable[[str], None]
+
+
+class Relevance:
+    """Title + location pre-filter, from `autopilot` settings. Cheap; runs before storing."""
+
+    def __init__(self, s: AutopilotSettings) -> None:
+        self.include = [re.compile(p, re.IGNORECASE) for p in s.title_include]
+        self.exclude = [re.compile(p, re.IGNORECASE) for p in s.title_exclude]
+        self.places = [p.lower() for p in s.locations_include]
+        self.remote_ok = s.remote_worldwide_ok
+
+    def title_ok(self, title: str) -> bool:
+        if any(p.search(title) for p in self.exclude):
+            return False
+        return any(p.search(title) for p in self.include)
+
+    def location_ok(self, job: Job) -> bool:
+        loc = job.location.lower()
+        if any(p in loc for p in self.places):
+            return True
+        if job.remote or loc.startswith("remote"):
+            where = loc.removeprefix("remote").strip(" -–:,()")
+            return self.remote_ok and (not where or bool(_OPEN_REMOTE.search(where)))
+        return False
+
+    def __call__(self, job: Job) -> bool:
+        return self.title_ok(job.title) and self.location_ok(job)
+
+
+def load_companies(config_dir: Path) -> dict[str, list[str]]:
+    """config/companies.yaml: {greenhouse: [slug, ...], lever: [...], ashby: [...], ...}."""
+    path = config_dir / COMPANIES_FILE
+    if not path.exists():
+        return {}
+    data = read_yaml(path)
+    out: dict[str, list[str]] = {}
+    for platform, slugs in data.items():
+        if platform not in BOARD_PLATFORMS:
+            known = ", ".join(BOARD_PLATFORMS)
+            raise ConfigError(f"{path}: unknown platform '{platform}' ({known})")
+        if not isinstance(slugs, list) or not all(isinstance(s, str) for s in slugs):
+            raise ConfigError(f"{path}: '{platform}' must be a list of company slugs")
+        out[platform] = list(dict.fromkeys(s.strip() for s in slugs if s.strip()))
+    return out
+
+
+@dataclass
+class SourceStats:
+    seen: int = 0
+    new: int = 0
+    duplicates: int = 0
+    error: str | None = None
+
+
+@dataclass
+class FetchStats:
+    by_source: dict[str, SourceStats] = field(default_factory=dict)
+    stopped_at_cap: bool = False
+
+    @property
+    def new(self) -> int:
+        return sum(s.new for s in self.by_source.values())
+
+    @property
+    def seen(self) -> int:
+        return sum(s.seen for s in self.by_source.values())
+
+
+def _pretty(slug: str) -> str:
+    return slug.replace("-", " ").replace("_", " ").title()
+
+
+def store_job(store: JobStore, job: Job) -> str | None:
+    """Insert a new job with its description. Returns its status, or None if already known."""
+    assert job.platform and job.job_key
+    if not store.upsert_listing(job, snippet=None, search_name=f"auto:{job.platform}"):
+        return None
+    row = store.get_by_key(job.platform, job.job_key)
+    assert row is not None
+    if not job.description.strip():
+        return "no_description"
+    try:
+        return store.set_description(row["id"], job.description)
+    except ReviewError:
+        return None
+
+
+def fetch_all(
+    store: JobStore,
+    feeds: Feeds,
+    settings: AutopilotSettings,
+    companies: dict[str, list[str]],
+    *,
+    only: list[str] | None = None,
+    notify: Notify = print,
+) -> FetchStats:
+    keep = Relevance(settings)
+    stats = FetchStats()
+    sources = [s for s in settings.sources if not only or s in only]
+    total_new = 0
+
+    def run(label: str, jobs_iter) -> bool:
+        nonlocal total_new
+        st = stats.by_source.setdefault(label, SourceStats())
+        try:
+            for job in jobs_iter:
+                st.seen += 1
+                status = store_job(store, job)
+                if status is None:
+                    continue
+                if status == "duplicate":
+                    st.duplicates += 1
+                else:
+                    st.new += 1
+                    total_new += 1
+                if total_new >= settings.max_new_per_run:
+                    stats.stopped_at_cap = True
+                    return False
+        except SourceError as e:
+            st.error = str(e)
+            notify(f"  {label}: skipped - {e}")
+        if st.seen or st.error is None:
+            notify(f"  {label}: {st.seen} relevant, {st.new} new")
+        return True
+
+    for platform in sources:
+        if platform in BOARD_PLATFORMS:
+            fetcher = getattr(feeds, platform)
+            for slug in companies.get(platform, []):
+
+                def renamed(slug=slug, fetcher=fetcher):
+                    for job in fetcher(slug, keep):
+                        if job.company == slug:
+                            job.company = _pretty(slug)
+                        yield job
+
+                if not run(f"{platform}/{slug}", renamed()):
+                    return stats
+        elif platform in FEED_PLATFORMS:
+            if not run(platform, getattr(feeds, platform)(keep)):
+                return stats
+        else:
+            notify(f"  unknown source '{platform}' in autopilot.sources; skipped")
+    return stats

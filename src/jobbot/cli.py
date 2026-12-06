@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -13,6 +15,10 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from jobbot.autopilot.apply import apply_approved, auto_approve, remaining_today
+from jobbot.autopilot.discover import CANDIDATES_FILE, discover, load_candidates
+from jobbot.autopilot.fetch import fetch_all, load_companies
+from jobbot.autopilot.sources import FORM_FILL_PLATFORMS, Feeds
 from jobbot.browser import (
     BrowserError,
     HumanActionTimeout,
@@ -522,6 +528,211 @@ def dashboard(
     except KeyboardInterrupt:
         raise typer.Exit(0) from None
     raise typer.Exit(result.returncode)
+
+
+# ---------------------------------------------------------------- autopilot (experiment)
+
+auto_app = typer.Typer(
+    no_args_is_help=True,
+    help="Autopilot: public job feeds + company-form filler (experiment).",
+)
+app.add_typer(auto_app, name="auto")
+
+
+@auto_app.command("discover")
+def auto_discover(
+    company: Annotated[
+        list[str] | None, typer.Option("--company", "-c", help="Only check these slugs.")
+    ] = None,
+) -> None:
+    """Find which job board (Greenhouse/Lever/Ashby) each candidate company uses.
+
+    Candidates: config/company_candidates.txt. Companies with open jobs in India or remote are
+    added to config/companies.yaml.
+    """
+    settings = load_settings()
+    slugs = [c.lower() for c in company] if company else load_candidates(settings.config_dir)
+    if not slugs:
+        _fail(f"No candidates: add company slugs to {settings.config_dir / CANDIDATES_FILE}")
+    console.print(f"Checking {len(slugs)} companies on Greenhouse, Lever and Ashby...")
+    with Feeds(delay_s=0.35) as feeds:
+        hits = discover(feeds, settings.config_dir, slugs, notify=_plain)
+    console.print(f"[bold]{len(hits)} boards with jobs in India/remote[/] -> config/companies.yaml")
+
+
+@auto_app.command("fetch")
+def auto_fetch(
+    source: Annotated[
+        list[str] | None, typer.Option("--source", "-s", help="Only these sources.")
+    ] = None,
+    decide: Annotated[bool, typer.Option(help="Run the LLM on new jobs afterwards.")] = False,
+) -> None:
+    """Read every job feed (company boards + remote boards) and store relevant new jobs."""
+    try:
+        settings = load_settings()
+        companies = load_companies(settings.config_dir)
+    except ConfigError as e:
+        _fail(str(e))
+    with _store(settings) as store:
+        console.print("Reading job feeds...")
+        with Feeds(delay_s=settings.autopilot.request_delay_s) as feeds:
+            try:
+                stats = fetch_all(
+                    store, feeds, settings.autopilot, companies, only=source, notify=_plain
+                )
+            except KeyboardInterrupt:
+                console.print("[yellow]Fetch interrupted (progress is saved).[/]")
+                raise typer.Exit(1) from None
+        errors = [k for k, v in stats.by_source.items() if v.error]
+        console.print(
+            f"[bold]Fetch done:[/] {stats.seen} relevant jobs, {stats.new} new"
+            + (f", {len(errors)} feeds failed" if errors else "")
+        )
+        if stats.stopped_at_cap:
+            console.print(
+                f"[yellow]Stopped at autopilot.max_new_per_run "
+                f"({settings.autopilot.max_new_per_run}).[/]"
+            )
+        if decide:
+            _run_decide(store, settings, limit=None)
+            _maybe_auto_approve(store, settings)
+
+
+def _maybe_auto_approve(store: JobStore, settings: Settings) -> None:
+    threshold = settings.autopilot.auto_approve_min_score
+    if threshold is None:
+        console.print("Review the new jobs: jobbot dashboard")
+        return
+    library = load_library(settings.resumes_dir)
+    n = auto_approve(store, threshold, library.ids, notify=_plain)
+    console.print(f"Auto-approved {n} company-form jobs with score >= {threshold}.")
+
+
+@auto_app.command("apply")
+def auto_apply(
+    limit: Annotated[int | None, typer.Option(help="Fill at most N forms.")] = None,
+    submit: Annotated[
+        bool | None,
+        typer.Option(
+            "--submit/--no-submit",
+            help="Click Submit yourself when every required field is filled "
+            "(default: autopilot.auto_submit, false).",
+        ),
+    ] = None,
+) -> None:
+    """Fill approved Greenhouse / Lever / Ashby applications in a visible Chrome window."""
+    try:
+        settings = load_settings()
+        library = load_library(settings.resumes_dir)
+        profile = load_profile()
+    except ConfigError as e:
+        _fail(str(e))
+    browser = settings.browser.model_copy(update={"profile_dir": settings.autopilot.profile_dir})
+    with _store(settings) as store:
+        left = remaining_today(store, settings.autopilot)
+        console.print(f"Forms left today: {left} / {settings.autopilot.daily_apply_limit}")
+        try:
+            with open_browser(browser) as (ctx, _):
+                stats = apply_approved(
+                    ctx,
+                    store,
+                    library,
+                    profile,
+                    settings.autopilot,
+                    limit=limit,
+                    auto_submit=submit,
+                    notify=_plain,
+                )
+        except BrowserError as e:
+            _fail(str(e))
+        except KeyboardInterrupt:
+            console.print("[yellow]Stopped (progress is saved).[/]")
+            raise typer.Exit(1) from None
+    console.print(
+        f"[bold]Done:[/] {stats.filled} filled, {stats.applied} applied, "
+        f"{stats.waiting} waiting for you, {stats.skipped} skipped"
+    )
+
+
+@auto_app.command("loop")
+def auto_loop(
+    every: Annotated[int, typer.Option(min=10, help="Minutes between cycles.")] = 120,
+    min_score: Annotated[
+        int | None,
+        typer.Option(help="Auto-approve jobs scored >= this (default: autopilot setting)."),
+    ] = None,
+    submit: Annotated[
+        bool | None,
+        typer.Option(
+            "--submit/--no-submit",
+            help="Click Submit on complete forms (default: autopilot.auto_submit).",
+        ),
+    ] = None,
+    cycles: Annotated[int | None, typer.Option(help="Stop after N cycles.")] = None,
+) -> None:
+    """Run unattended: fetch -> decide -> auto-approve -> fill (and submit) -> sleep -> repeat.
+
+    Incomplete forms and CAPTCHAs are skipped and left approved for you. Stops at the daily
+    limit until the next day. Keep the laptop awake; Ctrl+C stops it.
+    """
+    try:
+        settings = load_settings()
+        companies = load_companies(settings.config_dir)
+        library = load_library(settings.resumes_dir)
+        profile = load_profile()
+    except ConfigError as e:
+        _fail(str(e))
+    ap = settings.autopilot
+    threshold = min_score if min_score is not None else ap.auto_approve_min_score
+    if threshold is None:
+        _fail("Set a score for auto-approval: --min-score 75 (or autopilot.auto_approve_min_score)")
+    do_submit = ap.auto_submit if submit is None else submit
+    browser = settings.browser.model_copy(update={"profile_dir": ap.profile_dir})
+    console.print(
+        f"[bold]Autopilot loop[/]: every {every} min | auto-approve >= {threshold} | "
+        f"submit: {'yes' if do_submit else 'no (fill only)'} | "
+        f"daily limit {ap.daily_apply_limit}. Ctrl+C to stop."
+    )
+    n = 0
+    try:
+        while cycles is None or n < cycles:
+            n += 1
+            console.rule(f"cycle {n} - {datetime.now():%Y-%m-%d %H:%M}")
+            with _store(settings) as store:
+                with Feeds(delay_s=ap.request_delay_s) as feeds:
+                    stats = fetch_all(store, feeds, ap, companies, notify=_plain)
+                console.print(f"fetched: {stats.seen} relevant, {stats.new} new")
+                _run_decide(store, settings, limit=None)
+                approved = auto_approve(store, threshold, library.ids, notify=_plain)
+                console.print(f"auto-approved: {approved}")
+                left = remaining_today(store, ap)
+                if left == 0:
+                    console.print("daily limit reached; filling resumes tomorrow")
+                elif store.approved_for(list(FORM_FILL_PLATFORMS), 1, untried_only=True):
+                    try:
+                        with open_browser(browser) as (ctx, _):
+                            done = apply_approved(
+                                ctx, store, library, profile, ap,
+                                auto_submit=do_submit, unattended=True, notify=_plain,
+                            )  # fmt: skip
+                        console.print(
+                            f"forms: {done.filled} filled, {done.applied} applied, "
+                            f"{done.waiting} left for you"
+                        )
+                    except BrowserError as e:
+                        console.print(f"[red]browser:[/] {escape(str(e))}")
+                else:
+                    console.print("no new approved company-form jobs")
+            if cycles is not None and n >= cycles:
+                break
+            console.print(f"sleeping {every} min (next cycle {_after(every)})")
+            time.sleep(every * 60)
+    except KeyboardInterrupt:
+        console.print("[yellow]Autopilot stopped (progress is saved).[/]")
+
+
+def _after(minutes: int) -> str:
+    return f"{datetime.now() + timedelta(minutes=minutes):%H:%M}"
 
 
 if __name__ == "__main__":

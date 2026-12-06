@@ -17,6 +17,18 @@ A personal tool that finds jobs on Indeed, uses a **local LLM** to read each job
 4. **Personal data is gitignored:** `resumes/`, `profile.yaml`, `data/` (SQLite, logs, screenshots) and `browser_profile/`. Commit only `*.example.yaml` templates.
 5. **Never invent facts on a form.** Answers come from `profile.yaml`. If the LLM writes an answer to an unknown question, mark it as **LLM-generated** so the user checks it at the Submit step.
 
+### Experiment: autopilot (developer's chat instruction, 2026-12-06)
+
+The developer declared `src/jobbot/autopilot/` and the `jobbot auto ...` commands an **experiment with full approval**: Claude may build, change and commit there **without** a branch-per-change, README, spec, plan or `plan-approval.md` (the Lane A/B gates below don't apply to it). Work happens on branch `experiment/autopilot`.
+
+Still in force inside the experiment:
+- Everything local. Only official/public job feeds (Greenhouse, Lever, Ashby, SmartRecruiters, Himalayas, Remotive, RemoteOK, Jobicy, We Work Remotely); no logins to job sites, no stored passwords.
+- No CAPTCHA solving, no stealth/undetected browsers, proxies or fingerprint tricks. A CAPTCHA means: skip and leave the job for the user.
+- No bots that log into LinkedIn, Wellfound, Naukri or Indeed (their terms ban automation; research 2026-12-06). Jobs from those sites come later via the user's own alert emails.
+- Rule 1 is met by a flag: the filler clicks Submit only with `autopilot.auto_submit: true` (default false) or `--submit`, and only when every required field has a profile answer.
+- Rule 5 stays: answers come only from `profile.yaml` (`custom_answers` included); unknown questions are left empty.
+- Daily cap `autopilot.daily_apply_limit` (default 25).
+
 ---
 
 ## Development workflow (spec-driven, governance: **standard**)
@@ -230,6 +242,15 @@ jobbot dashboard [--port N]            # local review page on http://127.0.0.1:8
 jobbot --model llama3.2 eval           # same, with another Ollama model
 pytest                                 # unit tests (no LLM)
 ruff check src tests; ruff format src tests
+```
+
+Autopilot (experiment, see above):
+
+```powershell
+jobbot auto discover [-c slug]         # find companies' Greenhouse/Lever/Ashby boards -> config/companies.yaml
+jobbot auto fetch [-s source] [--decide]   # read all public job feeds -> data/jobs.db
+jobbot auto apply [--limit N] [--submit]   # fill approved company forms; you (or --submit) click Submit
+jobbot auto loop --min-score 75 [--submit] [--every 120]   # unattended: fetch, decide, approve, fill, repeat
 ```
 
 Planned: `jobbot fill` (fill approved jobs, stop before submit), `pytest -m llm`.
