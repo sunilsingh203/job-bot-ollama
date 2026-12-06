@@ -349,11 +349,12 @@ def test_failed_snapshot_keeps_scan_path(make_run, kind):
 
 
 # ------------------------------------------------------------------ F-5 human timeout (AC-C11)
+# Unsolved sign-in: skip the item (BR-3). Unsolved Cloudflare check: stop the scan (2026-12-06).
 
 
-def test_human_timeout_on_results_page_skips_page(make_run):
+def test_signin_timeout_on_results_page_skips_page(make_run):
     ks = keys("b", 3)
-    page = FakePage({url(S2): results_html(ks)}, descriptions=descs(ks), challenge_urls={url(S1)})
+    page = FakePage({url(S2): results_html(ks)}, descriptions=descs(ks), signin_urls={url(S1)})
     run = make_run(page)
 
     stats = run.scanner.run([S1, S2])  # returns normally
@@ -368,11 +369,11 @@ def test_human_timeout_on_results_page_skips_page(make_run):
     assert set(blocked_part) <= {"title", "content", "is_closed", "bring_to_front", "screenshot"}
 
 
-def test_human_timeout_in_description_skips_job(make_run):
+def test_signin_timeout_in_description_skips_job(make_run):
     page = FakePage(
         {url(S1): results_html(["k0", "k1"])},
         descriptions=descs(["k0", "k1"]),
-        challenge_jobs={"k0"},
+        signin_jobs={"k0"},
     )
     run = make_run(page)
     stats = run.scanner.run([S1])
@@ -382,6 +383,41 @@ def test_human_timeout_in_description_skips_job(make_run):
     assert run.description("k0") is None
     assert run.description("k1") == "Description for k1"
     assert (stats.human_timeouts, stats.description_failures, stats.descriptions) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("where", ["page", "job"])
+def test_unsolved_challenge_stops_scan(make_run, where):
+    if where == "page":
+        page = FakePage({url(S2): results_html(["k0"])}, challenge_urls={url(S1)})
+    else:
+        page = FakePage(
+            {url(S1): results_html(["k0", "k1"])},
+            descriptions=descs(["k0", "k1"]),
+            challenge_jobs={"k0"},
+        )
+    run = make_run(page)
+
+    with pytest.raises(HumanActionTimeout) as info:
+        run.scanner.run([S1, S2])
+
+    assert str(info.value) == scanner_mod.CHALLENGE_STOP_MESSAGE
+    assert info.value.snapshot is not None and info.value.snapshot.saved
+    assert run.snaps() == ["human_timeout"]
+    assert not run.lines("! still blocked")  # not skipped: stopped
+    assert run.gotos() == [url(S1)]  # no further Indeed page loaded
+    assert ("click", "k1") not in page.calls
+    # While blocked the bot only looked at the page.
+    calls = page.methods()
+    first_wait = calls.index("is_closed")
+    assert set(calls[first_wait:]) <= {"title", "content", "is_closed", "screenshot"}
+
+
+def test_challenge_wait_prints_time_left(make_run):
+    page = FakePage(challenge_urls={url(S1)})
+    run = make_run(page)
+    with pytest.raises(HumanActionTimeout):
+        run.scanner.run([S1])
+    assert run.lines("waiting up to 0:00 - close the Chrome window to stop")
 
 
 def test_human_timeout_window_closed_stops_scan(make_run):
@@ -400,15 +436,15 @@ def test_human_timeout_window_closed_stops_scan(make_run):
 
 
 @pytest.mark.parametrize("where", ["pages", "jobs"])
-def test_two_human_timeouts_in_a_row_stop_scan(make_run, where):
+def test_two_signin_timeouts_in_a_row_stop_scan(make_run, where):
     if where == "pages":
-        page = FakePage(challenge_urls={url(S1), url(S2)})
+        page = FakePage(signin_urls={url(S1), url(S2)})
         searches = [S1, S2, S3]
     else:
         page = FakePage(
             {url(S1): results_html(["k0", "k1", "k2"])},
             descriptions=descs(["k0", "k1", "k2"]),
-            challenge_jobs={"k0", "k1"},
+            signin_jobs={"k0", "k1"},
         )
         searches = [S1]
     run = make_run(page)
@@ -417,7 +453,7 @@ def test_two_human_timeouts_in_a_row_stop_scan(make_run, where):
         run.scanner.run(searches)
 
     assert scanner_mod.HUMAN_TIMEOUTS_IN_A_ROW_LIMIT == 2
-    assert "2 checks/sign-ins in a row were not solved" in str(info.value)
+    assert "2 sign-ins in a row were not solved" in str(info.value)
     assert info.value.snapshot is not None and info.value.snapshot.saved
     assert len(run.lines("  screenshot:")) == 2
     assert len(run.lines("! still blocked")) == 1  # the first one was skipped
@@ -430,7 +466,7 @@ def test_two_human_timeouts_in_a_row_stop_scan(make_run, where):
 def test_timeout_count_resets_after_a_clear_page(make_run):
     ks = keys("b", 3)
     page = FakePage(
-        {url(S2): results_html(ks)}, descriptions=descs(ks), challenge_urls={url(S1), url(S3)}
+        {url(S2): results_html(ks)}, descriptions=descs(ks), signin_urls={url(S1), url(S3)}
     )
     run = make_run(page)
     stats = run.scanner.run([S1, S2, S3])  # timeout, clear page, timeout: carries on

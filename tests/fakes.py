@@ -22,6 +22,8 @@ from jobbot.platforms.indeed.parse import (
 
 CHALLENGE_HTML = "<html><body><h1>Additional Verification Required</h1></body></html>"
 EMPTY_HTML = "<html><body><p>No jobs found.</p></body></html>"
+SIGNIN_URL = "https://secure.indeed.com/auth?continue=jobs"
+SIGNIN_HTML = "<html><body><h1>Ready to take the next step?</h1></body></html>"
 
 
 def results_html(
@@ -86,6 +88,9 @@ class FakeLocator:
         if jk not in page.stale_highlight:
             page.open_jk = jk
         page.challenge = jk in page.challenge_jobs
+        page.signin = jk in page.signin_jobs
+        if page.signin:
+            page.url = SIGNIN_URL
         page._polls = 0
         page.pane = page.descriptions.get(jk, "")
 
@@ -101,6 +106,7 @@ class FakePage:
     - `goto_errors`: URLs whose `goto` raises a Playwright error.
     - `challenge_urls`: URLs that show a Cloudflare check after `goto`.
     - `challenge_jobs`: job keys whose card click brings up a check.
+    - `signin_urls` / `signin_jobs`: the same, but Indeed redirects to its sign-in page instead.
     - `clear_after_polls` / `close_after_polls`: a showing check clears (or the window closes)
       after this many `is_closed` polls by `wait_for_human`.
     - `descriptions`: job key -> pane text. Missing keys leave the pane empty.
@@ -121,6 +127,8 @@ class FakePage:
         goto_errors: set[str] | None = None,
         challenge_urls: set[str] | None = None,
         challenge_jobs: set[str] | None = None,
+        signin_urls: set[str] | None = None,
+        signin_jobs: set[str] | None = None,
         clear_after_polls: int | None = None,
         close_after_polls: int | None = None,
         descriptions: dict[str, str] | None = None,
@@ -136,6 +144,8 @@ class FakePage:
         self.goto_errors = goto_errors or set()
         self.challenge_urls = challenge_urls or set()
         self.challenge_jobs = challenge_jobs or set()
+        self.signin_urls = signin_urls or set()
+        self.signin_jobs = signin_jobs or set()
         self.clear_after_polls = clear_after_polls
         self.close_after_polls = close_after_polls
         self.descriptions = descriptions or {}
@@ -154,6 +164,7 @@ class FakePage:
         self.pane = ""
         self.open_jk: str | None = None
         self.challenge = False
+        self.signin = False
         self.closed = False
         self._polls = 0
 
@@ -172,11 +183,14 @@ class FakePage:
         self.open_jk = self.open_on_load if f'data-jk="{self.open_on_load}"' in self.html else None
         self.pane = self.descriptions.get(self.open_jk, "") if self.open_jk else ""
         self.challenge = url in self.challenge_urls
+        self.signin = url in self.signin_urls
+        if self.signin:
+            self.url = SIGNIN_URL
         self._polls = 0
 
     def wait_for_selector(self, selector: str, timeout: float = 30000) -> None:
         self.calls.append(("wait_for_selector", selector))
-        if self.challenge or "data-jk=" not in self.html:
+        if self.challenge or self.signin or "data-jk=" not in self.html:
             raise PlaywrightTimeout(f"Timeout {timeout:.0f}ms exceeded.")
 
     def go_back(self, wait_until: str = "load") -> None:
@@ -198,7 +212,9 @@ class FakePage:
         self.calls.append(("content", None))
         if self.content_error or (self.fail_snapshot and last == "screenshot"):
             raise PlaywrightError("Target crashed\nmore detail")
-        return CHALLENGE_HTML if self.challenge else self.html
+        if self.challenge:
+            return CHALLENGE_HTML
+        return SIGNIN_HTML if self.signin else self.html
 
     def screenshot(self, path: str, full_page: bool = False, timeout: float = 30000) -> bytes:
         self.calls.append(("screenshot", path))
@@ -209,12 +225,14 @@ class FakePage:
 
     def is_closed(self) -> bool:
         self.calls.append(("is_closed", None))
-        if self.challenge:
+        if self.challenge or self.signin:
             self._polls += 1
             if self.close_after_polls is not None and self._polls >= self.close_after_polls:
                 self.closed = True
             elif self.clear_after_polls is not None and self._polls >= self.clear_after_polls:
-                self.challenge = False
+                if self.signin:
+                    self.url = self.results_url
+                self.challenge = self.signin = False
         return self.closed
 
     # -------------------------------------------------- helpers for tests
