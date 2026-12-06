@@ -53,7 +53,7 @@ Entry format:
 - **Why it matters:** work done on `develop` or `main` by accident can end up committed there without a PR, or mixed with other work.
 - **How to avoid:** the first tool call of any new Lane A/B/C (or docs) piece of work is the branch step: `git status`, fetch, update `develop`, `git switch -c <branch>`. Only then write files.
 - **Evidence:** 2026-11-28, the developer-README workflow change (caught by Claude; the file was untracked and moved to the branch).
-- **Seen:** 1× (last 2026-11-28) · **Clean streak:** 1/3 (2026-11-28: review-dashboard, branch created before the README/spec)
+- **Seen:** 1× (last 2026-11-28) · **Clean streak:** 2/3 (2026-11-28: review-dashboard, branch created before the README/spec; 2026-12-06: apply-assist plan written on `feature/apply-assist`)
 
 ## M-006: URL/host checks done by string suffix on a parsed hostname
 - **Mistake:** `safe_indeed_url` accepted `https://evil.com\.indeed.com/x`: `urlsplit` keeps the `\` in the hostname, the `.indeed.com` suffix matched, but browsers read `\` as `/` and open `evil.com`.
