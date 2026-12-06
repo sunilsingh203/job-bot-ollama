@@ -6,17 +6,24 @@ Cloudflare. When a check or sign-in appears, we pause and let the user handle it
 Also holds the failure-snapshot helper (`save_snapshot`): a local PNG + HTML of the current page,
 written to `<data_dir>/screenshots/` when something on the site doesn't look as expected. It only
 reads the page (never navigates or clicks) and never raises.
+
+Also holds the plain-Chrome helpers for `jobbot login` (ADR-0008): the manual sign-in runs in an
+ordinary Chrome process that jobbot only starts and waits for. jobbot has no automation link to
+it (no Playwright, no debugging port, no extension, no input) and never closes or kills it.
 """
 
 from __future__ import annotations
 
+import os
 import random
 import re
+import subprocess
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 
 from playwright.sync_api import BrowserContext, Page, sync_playwright
@@ -283,3 +290,90 @@ def save_snapshot(
         notify(f"  screenshot: {snap.describe()}")
         prune_snapshots(directory, keep, notify)
     return snap
+
+
+# ---------------------------------------------------------------- plain Chrome for manual sign-in
+
+CHROME_HANDOFF_S = 5.0  # an exit sooner than this = handed off to a running Chrome (BR-C8)
+CHROME_POLL_S = 1.0  # how often we check whether the plain Chrome has exited
+CHROME_INSTALL_ENV_VARS = ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")  # BR-C3 order
+CHROME_EXE_SUBPATH = Path("Google") / "Chrome" / "Application" / "chrome.exe"
+# Only skip Chrome's welcome screens (D-4). Nothing else is ever added.
+PLAIN_CHROME_FLAGS = ("--no-first-run", "--no-default-browser-check")
+CHROME_NOT_FOUND_MSG = "Google Chrome not found. Set browser.chrome_path in config/settings.yaml."
+
+
+class ChromeNotFound(BrowserError):
+    """No chrome.exe for the plain sign-in window."""
+
+
+class ChromeExit(StrEnum):
+    CLOSED = "closed"  # exited after >= CHROME_HANDOFF_S: the user closed the window
+    HANDOFF = "handoff"  # exited within CHROME_HANDOFF_S: another Chrome has the profile
+    TIMEOUT = "timeout"  # still running at the deadline (left running)
+
+
+def find_chrome(settings: BrowserSettings, env: Mapping[str, str] = os.environ) -> Path:
+    """`browser.chrome_path` if set (must exist), else the first standard Windows install path."""
+    if settings.chrome_path is not None:
+        if settings.chrome_path.is_file():
+            return settings.chrome_path
+        raise ChromeNotFound(
+            f"browser.chrome_path not found: {settings.chrome_path}. "
+            "Fix or remove it in config/settings.yaml."
+        )
+    for var in CHROME_INSTALL_ENV_VARS:
+        base = env.get(var)
+        if not base:
+            continue
+        candidate = Path(base) / CHROME_EXE_SUBPATH
+        if candidate.is_file():
+            return candidate
+    raise ChromeNotFound(CHROME_NOT_FOUND_MSG)
+
+
+def plain_chrome_command(chrome: Path, profile_dir: Path, url: str) -> list[str]:
+    """The exact argument list for the plain sign-in Chrome (BR-C4). Pure."""
+    return [str(chrome), f"--user-data-dir={profile_dir}", *PLAIN_CHROME_FLAGS, url]
+
+
+def start_plain_chrome(
+    command: list[str], popen: Callable[..., subprocess.Popen] = subprocess.Popen
+) -> subprocess.Popen:
+    """Start the plain Chrome as an argument list, never through a shell.
+
+    On Windows it gets its own process group, so a Ctrl+C in jobbot's console never reaches it
+    (BR-C9).
+    """
+    try:
+        return popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+    except OSError as e:
+        raise BrowserError(f"Could not start Chrome ({command[0]}): {_first_line(e)}") from e
+
+
+def wait_for_chrome_exit(
+    proc: subprocess.Popen,
+    timeout_s: float,
+    *,
+    handoff_s: float = CHROME_HANDOFF_S,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> ChromeExit:
+    """Poll until the plain Chrome exits or `timeout_s` passes. Never terminates or kills it.
+
+    `KeyboardInterrupt` propagates to the caller (Chrome is left running).
+    """
+    start = clock()
+    deadline = start + timeout_s
+    while True:
+        if proc.poll() is not None:
+            return ChromeExit.HANDOFF if clock() - start < handoff_s else ChromeExit.CLOSED
+        if clock() >= deadline:
+            return ChromeExit.TIMEOUT
+        sleep(CHROME_POLL_S)

@@ -3,7 +3,8 @@
 Details: `CLAUDE.md` "Indeed scanning", `documentation/development/architecture/security.md`.
 
 - **Headed persistent Chrome only:** `launch_persistent_context(browser_profile/, channel="chrome", headless=False)` via `browser.open_browser`. Never headless.
-- **Never script the login** or store passwords. `jobbot login` only opens the window. Check sign-in through the results JSON `loggedIn` flag.
+- **Never script the login** or store passwords. `jobbot login` checks `loggedIn` (results JSON) in the Playwright window; when signed out it starts a **plain Chrome** on the same profile (`browser.start_plain_chrome`: argument list, no shell, only `--user-data-dir`, `--no-first-run`, `--no-default-browser-check` and the login URL) and only waits for it to exit. No automation link to that window (no Playwright, debugging port, extension or input), and never kill it (ADR-0008).
+- **Never hide automation:** no flags, patches or libraries that make the Playwright Chrome look non-automated; keep `open_browser`'s launch arguments as they are. Guard tests: `tests/test_plain_chrome.py`.
 - **Human pacing:** `human_pause` with `scan.delay_min_s`–`delay_max_s` between actions (doubled between pages). Respect `scan.max_new_jobs_per_run` and the daily fill cap (default ~25, configurable).
 - **Pause on challenge / sign-in:** detect with `parse.is_challenge` / `parse.is_signin` and call `browser.wait_for_human` (timeout `browser.human_wait_timeout_s`). Never try to get past CAPTCHAs or Cloudflare automatically. In the scanner an unsolved Cloudflare check stops the scan (2026-12-06); a sign-in timeout skips that page or job (developer decision 2026-11-27), and a closed window or 2 sign-in timeouts in a row (`HUMAN_TIMEOUTS_IN_A_ROW_LIMIT`) stop it. Keep both guards. `wait_for_human` prints the time left every 30 s.
 - **Chrome's sandbox stays on** (`chromium_sandbox=True` in `browser.open_browser`). No extra launch flags.
