@@ -46,7 +46,7 @@ Entry format:
 - **How to avoid:** read limits from config or a named constant. Make the variable you check
   count exactly what the setting's name says. Add a test that checks the limit.
 - **Evidence:** `src/jobbot/platforms/indeed/scanner.py`; indeed-scanner Open questions.
-- **Seen:** 2× (last 2026-11-29: review-dashboard remediation copied the port bounds 1024/65535 into `cli.py`; caught by Claude, moved to `config.DASHBOARD_PORT_MIN/MAX`) · **Clean streak:** 0/3
+- **Seen:** 2× (last 2026-11-29: review-dashboard remediation copied the port bounds 1024/65535 into `cli.py`; caught by Claude, moved to `config.DASHBOARD_PORT_MIN/MAX`) · **Clean streak:** 1/3 (2026-12-06: cloudflare-wait used named constants `WAIT_POLL_S`, `WAIT_REMINDER_S`, tested)
 
 ## M-005: Wrote files before creating the work's branch
 - **Mistake:** started a docs change by writing `templates/feature-readme.md` on `develop`, then created `docs/developer-readme`. ADR-0006 says to branch before the first file.
