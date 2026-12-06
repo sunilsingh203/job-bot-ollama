@@ -25,7 +25,11 @@ MOSAIC_MARKER = 'window.mosaic.providerData["mosaic-provider-jobcards"]'
 SEL_CARD_LINK = "a[data-jk]"
 SEL_COMPANY = "[data-testid='company-name']"
 SEL_LOCATION = "[data-testid='text-location']"
-SEL_DESCRIPTION = "#jobDescriptionText"
+# The description box: the old id, or the class Indeed's new pane uses (seen 2026-12-02).
+SEL_DESCRIPTION = "#jobDescriptionText, .simple-job-description-html"
+# The results card whose job the right-hand pane shows (seen 2026-12-02; its link also has
+# aria-pressed="true"). Used with the URL's vjk= to check the pane shows the clicked job.
+SEL_OPEN_CARD = ".vjs-highlight a[data-jk]"
 
 CHALLENGE_TITLES = ("just a moment",)
 CHALLENGE_TEXTS = ("additional verification required", "verify you are human")
