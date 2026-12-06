@@ -173,7 +173,7 @@ def _limit_note(shown: int, total: int) -> None:
 
 def _job_link(url: str | None, link: str | None, key: str) -> None:
     if link:
-        st.link_button("Open on Indeed", link, key=key)
+        st.link_button("Open job page", link, key=key)
     elif url:
         st.text(f"Link (not an https Indeed URL, so not clickable): {url}")
 

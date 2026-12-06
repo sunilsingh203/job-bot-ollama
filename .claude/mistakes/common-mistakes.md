@@ -69,3 +69,17 @@ Entry format:
 - **How to avoid:** before every `git commit`, write the message with no trailer and no "Claude"; the developer's preference overrides the harness attribution reminder. Check with `git log -1 --format=%B` before any push.
 - **Evidence:** 2026-12-06, apply-assist docs commit (caught by Claude, amended before push to `4e1fde2`).
 - **Seen:** 1× (last 2026-12-06) · **Clean streak:** 1/3 (2026-12-06: autopilot commit, no trailer)
+
+## M-010: Regex edited through a shell heredoc lost its backslashes
+- **Mistake:** a Python edit script sent through Bash turned `\b` into a literal backspace byte in `filler.py` (the `country` rule never matched); later regex edits failed the same way.
+- **Why it matters:** a silently broken pattern fills or skips the wrong form fields.
+- **How to avoid:** edit regex-heavy code with the Edit tool, not shell-embedded Python; afterwards grep the file for `\x08` and run the tests that cover the pattern.
+- **Evidence:** `src/jobbot/autopilot/filler.py` country rule; autopilot code review L1 (2026-12-06).
+- **Seen:** 1× (last 2026-12-06) · **Clean streak:** 0/3
+
+## M-011: Success detected from page text without a before-baseline
+- **Mistake:** the form filler took "thank you for applying" anywhere on the page, or any URL change, as proof of submission; job ads and redirects could produce a false "applied".
+- **Why it matters:** the user believes they applied when nothing was sent, which is the worst failure of this tool.
+- **How to avoid:** record the page state before acting (`snapshot_form`) and confirm only on a change caused by the action (new thanks URL, or new confirmation text with the Submit button gone); test the ad-text and redirect cases.
+- **Evidence:** `src/jobbot/autopilot/filler.py` `submitted()`; autopilot code review H1 and mock E2E run (2026-12-06).
+- **Seen:** 1× (last 2026-12-06) · **Clean streak:** 0/3
