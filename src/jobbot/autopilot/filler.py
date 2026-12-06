@@ -34,7 +34,9 @@ CONFIRM_RE = re.compile(
     re.IGNORECASE,
 )
 CONFIRM_URL_RE = re.compile(r"/thanks\b|/confirmation\b|application_confirmation", re.IGNORECASE)
-SUBMIT_RE = re.compile(r"^\s*(submit( your)?( application)?|send application|apply now?)\s*$", re.I)
+SUBMIT_RE = re.compile(
+    r"^\s*(submit( your| my)?( application)?|send( my)? application|apply( now)?)\s*$", re.I
+)
 CAPTCHA_SELECTOR = (
     "iframe[src*='hcaptcha.com'][title*='challenge' i], "
     "iframe[src*='recaptcha'][title*='challenge' i], iframe[src*='challenges.cloudflare.com']"
@@ -42,33 +44,49 @@ CAPTCHA_SELECTOR = (
 CONSENT_RE = re.compile(r"consent|agree|privacy|terms|acknowledge|gdpr|certify", re.IGNORECASE)
 
 # (label regex, answer key). First match wins. Keys are resolved by `ProfileAnswers.value`.
+# NO_ANSWER rules come first: questions that look like a profile field but are not about it
+# ("How did you hear about us? (LinkedIn...)", "Emergency contact number", "Referrer name").
+NO_ANSWER = "_none"
 FIELD_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(p, re.IGNORECASE), key)
     for p, key in [
+        (r"how did you (hear|find|learn|come)|referr|emergency|source of", NO_ANSWER),
         (r"\bfirst\s*name|given name", "first_name"),
         (r"\blast\s*name|surname|family name", "last_name"),
-        (r"^\s*(full\s+|your\s+)?name\s*\*?\s*$|^full name|candidate name", "name"),
+        (r"^\s*(full\s+|your\s+)?name\s*[*✱]?\s*$|^full name|candidate name", "name"),
         (r"e-?mail", "email"),
         (r"phone|mobile|contact number", "phone"),
-        (r"linked\s*in", "linkedin_url"),
+        (r"^\s*linked\s*in\b|linked\s*in.{0,15}(url|profile|link)", "linkedin_url"),
         (r"git\s*hub|stack overflow", "github_url"),
-        (r"portfolio|personal (web)?site|website", "portfolio_url"),
+        (r"portfolio|personal (web)?site|^\s*website", "portfolio_url"),
         (r"current (company|employer|organi[sz]ation)|^org\b|present employer", "current_company"),
         (r"current (job )?title|current (role|designation)", "current_title"),
         (r"notice period|how soon can you (join|start)|earliest start", "notice_period"),
         (r"current (ctc|salary|compensation|ctc in lpa)|present ctc", "current_ctc"),
         (r"expected (ctc|salary|compensation)|salary expectation|desired salary", "expected_ctc"),
         (r"years of (professional |relevant |work )?experience|total experience", "experience"),
-        (r"highest (degree|qualification|education)|degree", "highest_degree"),
+        (r"highest (degree|qualification|education)|^\s*degree\b", "highest_degree"),
         (r"graduat(ion|ed) (year|date)|year of (graduation|passing)", "graduation_year"),
-        (r"(authori[sz]ed|eligible|legally).{0,40}work.{0,40}india", "authorized_india"),
-        (r"(require|need).{0,30}(visa|sponsorship)", "needs_sponsorship"),
+        (r"(authori[sz]ed|eligible|legally).{0,40}work.{0,40}\bindia\b", "authorized_india"),
+        (
+            r"(require|need).{0,40}(visa|sponsorship).{0,60}\bindia\b"
+            r"|\bindia\b.{0,60}(visa|sponsorship)",
+            "needs_sponsorship",
+        ),
         (r"(willing|open).{0,20}relocat|relocation", "relocate"),
-        (r"(willing|open).{0,30}(remote|hybrid|office|onsite|on-site)", "remote_ok"),
-        (r"^\s*country|country of residence", "country"),
-        (r"(current )?(location|city)|where are you (based|located)", "current_location"),
+        (r"(willing|open).{0,30}(remote|work from home|wfh)\b", "remote_ok"),
+        (r"^\s*country\b|country of residence", "country"),
+        (
+            r"current (location|city)|where are you (currently )?(based|located)"
+            r"|^\s*(location|city)\b",
+            "current_location",
+        ),
     ]
 ]
+# "Years of experience with Kubernetes" asks about one skill, not the total: left for the user.
+_SKILL_EXPERIENCE = re.compile(
+    r"experience\b.{0,25}\b(with|in|using|on|of)\s+(?!total\b)\w", re.IGNORECASE
+)
 
 COLLECT_JS = r"""
 () => {
@@ -127,7 +145,7 @@ COLLECT_JS = r"""
       label: isChoice ? groupLabel(el) : labelOf(el),
       option: isChoice ? labelOf(el) : '',
       required: el.required || el.getAttribute('aria-required') === 'true' ||
-                /\*\s*$/.test(labelOf(el)),
+                /[*✱]\s*$/.test(labelOf(el)),
       value: isChoice ? (el.checked ? 'checked' : '') : (el.value || ''),
       combobox: el.getAttribute('role') === 'combobox' || !!el.getAttribute('aria-autocomplete'),
       options: el.tagName === 'SELECT' ? Array.from(el.options).map(o => o.text.trim()) : [],
@@ -196,6 +214,9 @@ class ProfileAnswers:
             return getattr(self.p, key)
         return self.extra.get(key)
 
+    def _explicit(self, key: str) -> Any:
+        return getattr(self.p, key) if key in self.p.model_fields_set else None
+
     @staticmethod
     def _yes_no(v: Any) -> str | None:
         return None if v is None else ("Yes" if v else "No")
@@ -226,10 +247,10 @@ class ProfileAnswers:
                 return self._yes_no(self._get("authorized_to_work_in_india"))
             case "needs_sponsorship":
                 return self._yes_no(self._get("needs_visa_sponsorship"))
-            case "relocate":
-                return self._yes_no(self.p.open_to_relocate)
+            case "relocate":  # only when profile.yaml sets it (the model default is not a fact)
+                return self._yes_no(self._explicit("open_to_relocate"))
             case "remote_ok":
-                return self._yes_no(self.p.open_to_remote)
+                return self._yes_no(self._explicit("open_to_remote"))
             case "current_location":
                 return self.p.current_location or None
             case "country":
@@ -246,19 +267,32 @@ class ProfileAnswers:
                 return answer
         for pattern, key in FIELD_RULES:
             if pattern.search(label):
+                if key == NO_ANSWER:
+                    return None
+                if key == "experience" and _SKILL_EXPERIENCE.search(label):
+                    return None
                 return self.value(key)
         return None
 
 
+def _norm(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+
+
 def pick_option(options: list[str], answer: str) -> str | None:
-    """The option that best matches an answer: exact, then prefix, then contains."""
-    a = answer.strip().lower()
+    """The option matching an answer, by whole words only: exact, then an option that starts
+    with the answer ("Yes" -> "Yes, I am"), then (answers of 4+ letters) an option containing
+    it ("bachelor" -> "Bachelor's degree"). "No" never picks "I don't know"; "12" never "1".
+    """
+    a = _norm(answer)
+    if not a:
+        return None
     clean = [o for o in options if o and not re.match(r"^(select|choose|--|please)", o, re.I)]
-    for test in (
-        lambda o: o.lower() == a,
-        lambda o: o.lower().startswith(a) or a.startswith(o.lower()),
-        lambda o: a in o.lower(),
-    ):
+    word = re.compile(rf"\b{re.escape(a)}\b")
+    tests = [lambda o: _norm(o) == a, lambda o: _norm(o).startswith(a + " ")]
+    if len(a) >= 4:
+        tests.append(lambda o: bool(word.search(_norm(o))))
+    for test in tests:
         for o in clean:
             if test(o):
                 return o
@@ -343,7 +377,7 @@ def _fill_combobox(page: Page, f: Field, answer: str) -> bool:
     box.click()
     box.fill(answer)
     time.sleep(0.8)
-    options = page.get_by_role("option")
+    options = page.locator("[role='option']:visible")
     texts = [t.strip() for t in options.all_inner_texts()]
     choice = pick_option(texts, answer)
     if choice is None and "," in answer:  # "Pune, India" vs "Pune, Maharashtra, India"
@@ -370,15 +404,6 @@ def apply_url(platform: str, url: str) -> str:
     return url
 
 
-def is_confirmation(page: Page) -> bool:
-    try:
-        if CONFIRM_URL_RE.search(page.url):
-            return True
-        return bool(CONFIRM_RE.search(page.inner_text("body", timeout=3000)[:20000]))
-    except PlaywrightError:
-        return False
-
-
 def captcha_showing(page: Page) -> bool:
     try:
         return any(el.is_visible() for el in page.query_selector_all(CAPTCHA_SELECTOR))
@@ -386,38 +411,80 @@ def captcha_showing(page: Page) -> bool:
         return False
 
 
+def _submit_buttons(page: Page):
+    return page.get_by_role("button", name=SUBMIT_RE)
+
+
 def click_submit(page: Page) -> bool:
-    button = page.get_by_role("button", name=SUBMIT_RE)
-    if button.count() == 0:
-        return False
-    button.last.scroll_into_view_if_needed()
-    button.last.click()
-    return True
-
-
-def submitted(page: Page, form_url: str) -> bool:
-    """True once the page has left the form: a thanks URL, or the form is gone (the submit
-    button disappeared or the URL changed) and the page says the application was received.
-    A job description's own "thank you" text can't trigger it while the form is still there.
-    """
+    """Click the form's Submit button. False if there is none or it can't be clicked (e.g.
+    disabled while a CAPTCHA is pending); never raises."""
     try:
-        if CONFIRM_URL_RE.search(page.url):
-            return True
-        form_gone = page.url.rstrip("/") != form_url.rstrip("/") or (
-            page.get_by_role("button", name=SUBMIT_RE).count() == 0
-        )
+        button = _submit_buttons(page)
+        if button.count() == 0:
+            return False
+        button.last.scroll_into_view_if_needed(timeout=5000)
+        button.last.click(timeout=10_000)
+        return True
     except PlaywrightError:
         return False
-    return form_gone and is_confirmation(page)
 
 
-def wait_for_confirmation(page: Page, form_url: str, timeout_s: float, poll_s: float = 2.0) -> str:
+def _body_text(page: Page) -> str:
+    return page.inner_text("body", timeout=3000)[:30000]
+
+
+@dataclass(frozen=True)
+class FormPage:
+    """The form page as loaded, before anything was submitted. A confirmation must differ
+    from this: text that was already on the page (a job ad's "thank you for applying")
+    never counts."""
+
+    url: str
+    had_submit_button: bool
+    text_already_matched: bool
+    url_already_matched: bool
+
+
+def snapshot_form(page: Page) -> FormPage:
+    try:
+        text = _body_text(page)
+        buttons = _submit_buttons(page).count()
+    except PlaywrightError:
+        text, buttons = "", 0
+    return FormPage(
+        url=page.url,
+        had_submit_button=buttons > 0,
+        text_already_matched=bool(CONFIRM_RE.search(text)),
+        url_already_matched=bool(CONFIRM_URL_RE.search(page.url)),
+    )
+
+
+def submitted(page: Page, form: FormPage) -> bool:
+    """True only on real evidence that the application went through:
+    - the URL became a thanks/confirmation URL (and wasn't one before), or
+    - the Submit button we saw is gone AND the page now says the application was received
+      AND that wording wasn't on the form page already.
+    A form without a recognisable Submit button can only be confirmed by URL.
+    """
+    try:
+        if not form.url_already_matched and CONFIRM_URL_RE.search(page.url):
+            return True
+        if not form.had_submit_button or form.text_already_matched:
+            return False
+        if _submit_buttons(page).count() > 0:
+            return False
+        return bool(CONFIRM_RE.search(_body_text(page)))
+    except PlaywrightError:
+        return False
+
+
+def wait_for_confirmation(page: Page, form: FormPage, timeout_s: float, poll_s: float = 2.0) -> str:
     """'confirmed', 'closed' (the user closed the tab: skip) or 'timeout'."""
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if page.is_closed():
             return "closed"
-        if submitted(page, form_url):
+        if submitted(page, form):
             return "confirmed"
         try:
             page.wait_for_timeout(poll_s * 1000)

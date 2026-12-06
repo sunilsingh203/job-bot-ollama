@@ -46,8 +46,33 @@ STATUS_ORDER = (
 _NO_TRACK = (None, "", "none")
 
 
+# Job sites whose links the dashboard may show (autopilot experiment adds the public feeds).
+JOB_HOSTS = (
+    INDEED_HOST,
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "smartrecruiters.com",
+    "keka.com",
+    "himalayas.app",
+    "remotive.com",
+    "remoteok.com",
+    "jobicy.com",
+    "weworkremotely.com",
+)
+
+
 def safe_indeed_url(url: str | None) -> str | None:
     """The URL if it is an ``https://`` link to indeed.com or a subdomain, else None."""
+    return _safe_url(url, (INDEED_HOST,))
+
+
+def safe_job_url(url: str | None) -> str | None:
+    """The URL if it is an ``https://`` link to a known job site (`JOB_HOSTS`), else None."""
+    return _safe_url(url, JOB_HOSTS)
+
+
+def _safe_url(url: str | None, hosts: tuple[str, ...]) -> str | None:
     if not url:
         return None
     url = url.strip()
@@ -62,7 +87,7 @@ def safe_indeed_url(url: str | None) -> str | None:
         return None
     if not _PLAIN_NETLOC.fullmatch(parts.netloc.lower()):  # also refuses user:pw@
         return None
-    if host != INDEED_HOST and not host.endswith("." + INDEED_HOST):
+    if not any(host == h or host.endswith("." + h) for h in hosts):
         return None
     return url
 
@@ -126,7 +151,7 @@ def job_card(row: sqlite3.Row, library: ResumeLibrary | None) -> JobCard:
         bot_resume_id=row["resume_id"],
         role_track=role_track,
         description=row["description"] or "",
-        link=safe_indeed_url(row["url"]),
+        link=safe_job_url(row["url"]),
         raw_url=row["url"],
         warnings=warnings,
     )

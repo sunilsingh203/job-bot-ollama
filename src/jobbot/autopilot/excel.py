@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -81,7 +82,11 @@ def how_applied(event: sqlite3.Row | None) -> str:
 
 
 def _text(value: object) -> object:
-    return "" if value is None else value
+    if value is None:
+        return ""
+    if isinstance(value, str):  # control characters make openpyxl refuse the whole file
+        return ILLEGAL_CHARACTERS_RE.sub("", value)
+    return value
 
 
 def _put(ws, row: int, col: int, value: object, *, link: str | None = None) -> None:

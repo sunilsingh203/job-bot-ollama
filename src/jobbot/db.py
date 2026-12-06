@@ -157,6 +157,7 @@ REVIEW_TRANSITIONS: dict[str, tuple[frozenset[str], str]] = {
     # Autopilot experiment (2026-12-06): the company-form filler.
     "bot_filled": (frozenset({"approved"}), "approved"),  # form filled; waiting for Submit
     "bot_applied": (frozenset({"approved"}), "applied"),  # confirmation page seen
+    "undo_bot_applied": (frozenset({"applied"}), "approved"),  # + latest event check
 }
 
 _ACTION_WORDS = {
@@ -168,6 +169,7 @@ _ACTION_WORDS = {
     "undo_applied": "undo its applied mark",
     "bot_filled": "record a filled form",
     "bot_applied": "mark it applied",
+    "undo_bot_applied": "undo the autopilot's applied mark",
 }
 
 
@@ -511,12 +513,26 @@ class JobStore:
 
         return self._review(job_id, "bot_applied", plan)
 
+    def undo_bot_applied(self, job_id: int) -> sqlite3.Row:
+        """applied -> approved, only if the latest event is the autopilot's `bot_applied`
+        (for a wrong "applied": the job goes back to the approved list)."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            if self._latest_action(job_id) != "bot_applied":
+                raise ReviewError(
+                    job_id, row["status"], f"job #{job_id} was not marked applied by the autopilot"
+                )
+            return {"review_note": None}, effective_resume(row)
+
+        return self._review(job_id, "undo_bot_applied", plan)
+
     def actions_today(self, actions: Collection[str]) -> int:
-        """How many events with these actions were logged today (local date)."""
+        """How many different jobs had events with these actions today (local date)."""
         today = datetime.now().date().isoformat()
         marks = ",".join("?" * len(actions))
         row = self.conn.execute(
-            f"SELECT COUNT(*) FROM job_events WHERE action IN ({marks}) AND created_at >= ?",
+            f"SELECT COUNT(DISTINCT job_id) FROM job_events WHERE action IN ({marks}) "
+            "AND created_at >= ?",
             (*actions, today),
         ).fetchone()
         return int(row[0])

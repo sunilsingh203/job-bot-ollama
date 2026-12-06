@@ -148,15 +148,19 @@ class AutopilotSettings(BaseModel):
         ]
     )
     remote_worldwide_ok: bool = True  # keep "Remote - anywhere/worldwide/APAC" jobs
-    request_delay_s: float = 1.0  # pause between feed requests (be polite)
-    max_new_per_run: int = 300  # cap on new jobs stored per `jobbot auto fetch`
+    request_delay_s: float = Field(default=1.0, ge=0.2)  # pause between feed requests (be polite)
+    max_new_per_run: int = Field(
+        default=300, ge=1
+    )  # cap on new jobs stored per `jobbot auto fetch`
     # Jobs the LLM scores at or above this are approved without the dashboard. None = always
     # review by hand in the dashboard.
-    auto_approve_min_score: int | None = None
+    auto_approve_min_score: int | None = Field(default=None, ge=0, le=100)
     # The filler clicks Submit itself only when this is true (CLAUDE.md rule 1: default false).
     auto_submit: bool = False
-    daily_apply_limit: int = 25  # forms filled per day by `jobbot auto apply`
-    submit_wait_s: int = 600  # how long the filler waits for you to click Submit
+    daily_apply_limit: int = Field(default=25, ge=0)  # forms filled per day by `jobbot auto apply`
+    submit_wait_s: int = Field(
+        default=600, ge=10
+    )  # how long the filler waits for you to click Submit
     profile_dir: Path = Path("browser_profile_ats")  # Chrome profile for company forms
 
 

@@ -267,7 +267,7 @@ def make_profile(**extra) -> Profile:
         ("What is your notice period?", "30 days"),
         ("Expected CTC", "8 LPA"),
         ("Total experience (years)", "0.8"),
-        ("Are you willing to relocate?", "Yes"),
+        ("Are you willing to relocate?", None),  # not set in profile.yaml: not assumed
         ("Current location", "Pune, India"),
         ("LinkedIn Profile", None),  # not in the profile: never invented
         ("Current CTC", None),
@@ -374,8 +374,10 @@ def test_unattended_submit_rules(monkeypatch, complete, submit, captcha, clicked
     clicks: list[bool] = []
     monkeypatch.setattr(mod, "captcha_showing", lambda page: captcha)
     monkeypatch.setattr(mod, "click_submit", lambda page: clicks.append(True) or clicked)
-    monkeypatch.setattr(mod, "wait_for_confirmation", lambda page, url, t: "confirmed")
-    assert mod._unattended_submit(None, "u", complete, submit, lambda m: None) == expected
+    monkeypatch.setattr(mod, "wait_for_confirmation", lambda page, form, t: "confirmed")
+    outcome, clicked = mod._unattended_submit(None, None, complete, submit, lambda m: None)
+    assert outcome == expected
+    assert clicked is (expected == "confirmed")
     assert bool(clicks) == (complete and submit and not captcha)
 
 
@@ -449,3 +451,262 @@ def test_excel_export_when_file_is_locked(store, tmp_path, monkeypatch):
     path = excel.export_applications(store, tmp_path, notify=msgs.append)
     assert path.name.startswith("applications-") and path.exists()
     assert "open in Excel" in msgs[0]
+
+
+# ------------------------------------------------------------------ review fixes (2026-12-06)
+
+
+@pytest.mark.parametrize(
+    ("label", "answer"),
+    [
+        ("Are you willing to work from our Bangalore office 5 days a week?", None),
+        ("Are you open to a hybrid setup?", None),
+        ("Will you now or in the future require sponsorship to work in the United States?", None),
+        ("How many years of experience do you have with Kubernetes?", None),
+        ("Total years of work experience?", "0.8"),
+        ("Preferred location", None),
+        ("Which office location are you applying for?", None),
+        ("Location (City)*", "Pune, India"),
+        ("How did you hear about us? (LinkedIn, Naukri...)", None),
+        ("Emergency contact number", None),
+        ("LinkedIn Profile Link", "https://www.linkedin.com/in/test"),
+        ("Country*", "India"),
+    ],
+)
+def test_answer_rules_do_not_guess(label, answer):
+    p = make_profile(linkedin_url="https://www.linkedin.com/in/test")
+    assert ProfileAnswers(p).answer(label) == answer
+
+
+def test_relocate_and_remote_answered_only_when_set():
+    p = make_profile(open_to_relocate=True, open_to_remote=False)
+    a = ProfileAnswers(p)
+    assert a.answer("Are you willing to relocate?") == "Yes"
+    assert a.answer("Are you open to working remote?") == "No"
+
+
+@pytest.mark.parametrize(
+    ("options", "answer", "picked"),
+    [
+        (["Yes", "I don't know", "Unknown"], "No", None),
+        (["I don't know", "No", "Yes"], "No", "No"),
+        (["1", "2", "10", "12"], "12 LPA", None),
+        (["Yes, I am authorised", "No"], "Yes", "Yes, I am authorised"),
+        (["Not sure", "None"], "No", None),
+    ],
+)
+def test_pick_option_whole_words(options, answer, picked):
+    assert pick_option(options, answer) == picked
+
+
+@pytest.mark.parametrize(
+    ("location", "remote", "kept"),
+    [
+        ("Indianapolis, IN", False, False),
+        ("Remote - Based in US", True, False),
+        ("Remote - Anywhere in the US", True, False),
+        ("Remote - US time zones in EST", True, False),
+        ("Remote - Anywhere in the World", True, True),
+        ("Remote - APAC, EMEA", True, True),
+    ],
+)
+def test_location_filter_review_cases(location, remote, kept):
+    job = Job(title="Software Engineer", location=location, remote=remote, description="x")
+    assert Relevance(AutopilotSettings())(job) is kept
+
+
+def test_job_without_description_is_not_stored(store):
+    job = Job(platform="lever", job_key="a:9", title="Dev", description="  ")
+    assert store_job(store, job) is None
+    assert store.get_by_key("lever", "a:9") is None
+
+
+def test_feed_with_unexpected_shape_is_skipped_not_fatal(store, settings):
+    broken = {"jobs": [{"id": 1, "title": "Software Engineer", "location": "Pune"}]}
+    routes = {
+        "https://boards-api.greenhouse.io/v1/boards/acme/jobs": broken,
+        "https://remotive.com/api/remote-jobs": REMOTIVE,
+    }
+    stats = fetch_all(store, fake_feeds(routes), settings, {"greenhouse": ["acme"]},
+                      notify=lambda m: None)  # fmt: skip
+    assert "AttributeError" in (stats.by_source["greenhouse/acme"].error or "")
+    assert stats.new == 1
+
+
+def test_excel_drops_control_characters(store, tmp_path):
+    from jobbot.autopilot.excel import export_applications
+
+    job_id = _pending(store, "a:1", "greenhouse", 90)
+    store.approve(job_id, known_resume_ids=LIBRARY)
+    store.record_applied(job_id, "x")
+    store.conn.execute("UPDATE jobs SET title = 'Dev\x08 Ops' WHERE id = ?", (job_id,))
+    store.conn.commit()
+    path = export_applications(store, tmp_path, notify=lambda m: None)
+    assert path.name == "applications.xlsx"
+
+
+def test_daily_cap_counts_jobs_not_events(store):
+    job_id = _pending(store, "a:1", "greenhouse", 90)
+    store.approve(job_id, known_resume_ids=LIBRARY)
+    store.record_filled(job_id, "filled")
+    store.record_filled(job_id, "Submit clicked, no confirmation")
+    assert store.actions_today(["bot_filled"]) == 1
+
+
+def test_undo_bot_applied(store):
+    from jobbot.db import ReviewError
+
+    job_id = _pending(store, "a:1", "greenhouse", 90)
+    store.approve(job_id, known_resume_ids=LIBRARY)
+    store.record_applied(job_id, "x")
+    assert store.undo_bot_applied(job_id)["status"] == "approved"
+    hand = _pending(store, "a:2", "remotive", 90)  # easy_apply True in _pending -> pending
+    store.approve(hand, known_resume_ids=LIBRARY)
+    store.record_applied(hand, "x")
+    store.conn.execute(
+        "INSERT INTO job_events (job_id, action, from_status, to_status, created_at) "
+        "VALUES (?, 'mark_applied', 'manual', 'applied', '2026-12-06T10:00:00')",
+        (hand,),
+    )
+    store.conn.commit()
+    with pytest.raises(ReviewError, match="not marked applied by the autopilot"):
+        store.undo_bot_applied(hand)
+
+
+# --- confirmation detection with a fake page (no browser) ---
+
+
+class FakeButtons:
+    def __init__(self, page):
+        self.page = page
+
+    def count(self):
+        return self.page.buttons
+
+
+class FakePage:
+    def __init__(self, url, text, buttons):
+        self.url, self.text, self.buttons = url, text, buttons
+
+    def inner_text(self, selector, timeout=None):
+        return self.text
+
+    def get_by_role(self, role, name=None):
+        return FakeButtons(self)
+
+
+def _form(page):
+    from jobbot.autopilot.filler import snapshot_form
+
+    return snapshot_form(page)
+
+
+def test_job_ad_thank_you_text_never_confirms():
+    from jobbot.autopilot.filler import submitted
+
+    page = FakePage("https://x.greenhouse.io/a/jobs/1", "Thank you for applying! Apply below.", 1)
+    form = _form(page)
+    page.buttons = 0  # even if the button disappears (validation error, re-render)
+    assert submitted(page, form) is False
+
+
+def test_redirect_alone_never_confirms():
+    from jobbot.autopilot.filler import submitted
+
+    page = FakePage("https://boards.greenhouse.io/a/jobs/1", "Apply for this job", 1)
+    form = _form(page)
+    page.url = "https://job-boards.greenhouse.io/a/jobs/1"  # redirect, form still there
+    assert submitted(page, form) is False
+
+
+def test_form_without_submit_button_confirms_only_by_url():
+    from jobbot.autopilot.filler import submitted
+
+    page = FakePage("https://co.com/careers", "iframe form", 0)
+    form = _form(page)
+    page.text = "Thank you for applying"
+    assert submitted(page, form) is False
+    page.url = "https://co.com/careers/thanks"
+    assert submitted(page, form) is True
+
+
+def test_real_confirmation_is_seen():
+    from jobbot.autopilot.filler import submitted
+
+    page = FakePage("https://jobs.ashbyhq.com/s/1/application", "Apply. Submit Application", 1)
+    form = _form(page)
+    page.buttons, page.text = 0, "Thanks for applying! We'll be in touch."
+    assert submitted(page, form) is True
+
+
+def test_click_submit_never_raises():
+    from playwright.sync_api import Error as PlaywrightError
+
+    from jobbot.autopilot.filler import click_submit
+
+    class Btn:
+        def count(self):
+            return 1
+
+        @property
+        def last(self):
+            return self
+
+        def scroll_into_view_if_needed(self, timeout=None):
+            pass
+
+        def click(self, timeout=None):
+            raise PlaywrightError("Timeout 10000ms exceeded")
+
+    class P:
+        def get_by_role(self, role, name=None):
+            return Btn()
+
+    assert click_submit(P()) is False
+
+
+def test_one_bad_job_does_not_stop_the_run(store, tmp_path, monkeypatch):
+    from jobbot.autopilot import apply as mod
+    from jobbot.resumes.library import ResumeLibrary
+
+    (tmp_path / "cv.pdf").write_bytes(b"%PDF")
+    lib = ResumeLibrary.model_validate(
+        {"role_tracks": {"sde": "x"}, "base_dir": tmp_path,
+         "resumes": [{"id": "software_dev", "file": "cv.pdf", "roles": ["sde"]}]}
+    )  # fmt: skip
+    ids = []
+    for k in ("a:1", "a:2"):
+        job_id = _pending(store, k, "lever", 90)
+        store.approve(job_id, known_resume_ids=LIBRARY)
+        ids.append(job_id)
+    calls = []
+
+    def boom(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("weird page")
+
+    monkeypatch.setattr(mod, "_apply_one", boom)
+    monkeypatch.setattr(mod, "human_pause", lambda a, b: None)
+    stats = mod.apply_approved(None, store, lib, make_profile(), AutopilotSettings(),
+                               unattended=True, notify=lambda m: None)  # fmt: skip
+    assert len(calls) == 2 and stats.skipped == 1
+    # the failed job is logged as tried, so the loop does not retry it every cycle
+    assert [r["id"] for r in store.approved_for(["lever"], 10, untried_only=True)] == [ids[1]]
+
+
+def test_closed_browser_stops_the_run(store, monkeypatch):
+    from jobbot.autopilot import apply as mod
+
+    for k in ("a:1", "a:2"):
+        store.approve(_pending(store, k, "lever", 90), known_resume_ids=LIBRARY)
+    calls = []
+
+    def gone(*args, **kwargs):
+        calls.append(1)
+        raise mod.BrowserGone("closed")
+
+    monkeypatch.setattr(mod, "_apply_one", gone)
+    mod.apply_approved(None, store, None, make_profile(), AutopilotSettings(),
+                       unattended=True, notify=lambda m: None)  # fmt: skip
+    assert len(calls) == 1

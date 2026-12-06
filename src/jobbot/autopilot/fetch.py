@@ -14,9 +14,14 @@ from jobbot.models import Job
 
 COMPANIES_FILE = "companies.yaml"
 # Remote jobs whose location says one of these are open to someone in India.
-_OPEN_REMOTE = re.compile(
-    r"worldwide|anywhere|global|\bapac\b|\basia\b|\bindia\b|\bin\b", re.IGNORECASE
+_OPEN_REMOTE = re.compile(r"worldwide|anywhere|global|\b(apac|asia|india)\b", re.IGNORECASE)
+# ... unless it also names another region without India/APAC ("Anywhere in the US").
+_OTHER_REGION = re.compile(
+    r"\b(us|usa|u\.s\.?|united states|canada|uk|united kingdom|europe|eu|emea|latam"
+    r"|americas|north america|germany|france|spain|brazil|mexico|australia)\b",
+    re.IGNORECASE,
 )
+_INDIA_REGION = re.compile(r"\b(india|apac|asia)\b", re.IGNORECASE)
 
 Notify = Callable[[str], None]
 
@@ -27,7 +32,10 @@ class Relevance:
     def __init__(self, s: AutopilotSettings) -> None:
         self.include = [re.compile(p, re.IGNORECASE) for p in s.title_include]
         self.exclude = [re.compile(p, re.IGNORECASE) for p in s.title_exclude]
-        self.places = [p.lower() for p in s.locations_include]
+        # Whole words only: "india" must not match "Indianapolis" or "Indiana".
+        self.places = [
+            re.compile(rf"\b{re.escape(p)}\b", re.IGNORECASE) for p in s.locations_include
+        ]
         self.remote_ok = s.remote_worldwide_ok
 
     def title_ok(self, title: str) -> bool:
@@ -37,12 +45,16 @@ class Relevance:
 
     def location_ok(self, job: Job) -> bool:
         loc = job.location.lower()
-        if any(p in loc for p in self.places):
+        if any(p.search(loc) for p in self.places):
             return True
-        if job.remote or loc.startswith("remote"):
-            where = loc.removeprefix("remote").strip(" -–:,()")
-            return self.remote_ok and (not where or bool(_OPEN_REMOTE.search(where)))
-        return False
+        if not (self.remote_ok and (job.remote or loc.startswith("remote"))):
+            return False
+        where = loc.removeprefix("remote").strip(" -–:,()")
+        if not where:
+            return True  # plain "Remote"
+        if _OTHER_REGION.search(where) and not _INDIA_REGION.search(where):
+            return False
+        return bool(_OPEN_REMOTE.search(where))
 
     def __call__(self, job: Job) -> bool:
         return self.title_ok(job.title) and self.location_ok(job)
@@ -94,12 +106,12 @@ def _pretty(slug: str) -> str:
 def store_job(store: JobStore, job: Job) -> str | None:
     """Insert a new job with its description. Returns its status, or None if already known."""
     assert job.platform and job.job_key
+    if not job.description.strip():
+        return None  # nothing for the LLM to read; not stored (it would sit as `new` forever)
     if not store.upsert_listing(job, snippet=None, search_name=f"auto:{job.platform}"):
         return None
     row = store.get_by_key(job.platform, job.job_key)
     assert row is not None
-    if not job.description.strip():
-        return "no_description"
     try:
         return store.set_description(row["id"], job.description)
     except ReviewError:
@@ -140,6 +152,9 @@ def fetch_all(
         except SourceError as e:
             st.error = str(e)
             notify(f"  {label}: skipped - {e}")
+        except Exception as e:  # noqa: BLE001 - a feed changed shape: skip it, keep going
+            st.error = f"{type(e).__name__}: {e}"
+            notify(f"  {label}: skipped - unexpected data ({st.error[:150]})")
         if st.seen or st.error is None:
             notify(f"  {label}: {st.seen} relevant, {st.new} new")
         return True

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated
@@ -41,7 +42,7 @@ from jobbot.config import (
     read_yaml,
 )
 from jobbot.dashboard.launch import port_in_use, streamlit_command, streamlit_env
-from jobbot.db import JobStore, row_decision
+from jobbot.db import JobStore, ReviewError, row_decision
 from jobbot.llm.client import LLMError, OllamaClient
 from jobbot.matcher.decide import Matcher
 from jobbot.models import Decision, Job
@@ -612,7 +613,7 @@ def _maybe_auto_approve(store: JobStore, settings: Settings) -> None:
 
 @auto_app.command("apply")
 def auto_apply(
-    limit: Annotated[int | None, typer.Option(help="Fill at most N forms.")] = None,
+    limit: Annotated[int | None, typer.Option(min=1, help="Fill at most N forms.")] = None,
     submit: Annotated[
         bool | None,
         typer.Option(
@@ -701,38 +702,78 @@ def auto_loop(
         while cycles is None or n < cycles:
             n += 1
             console.rule(f"cycle {n} - {datetime.now():%Y-%m-%d %H:%M}")
-            with _store(settings) as store:
-                with Feeds(delay_s=ap.request_delay_s) as feeds:
-                    stats = fetch_all(store, feeds, ap, companies, notify=_plain)
-                console.print(f"fetched: {stats.seen} relevant, {stats.new} new")
-                _run_decide(store, settings, limit=None)
-                approved = auto_approve(store, threshold, library.ids, notify=_plain)
-                console.print(f"auto-approved: {approved}")
-                left = remaining_today(store, ap)
-                if left == 0:
-                    console.print("daily limit reached; filling resumes tomorrow")
-                elif store.approved_for(list(FORM_FILL_PLATFORMS), 1, untried_only=True):
-                    try:
-                        with open_browser(browser) as (ctx, _):
-                            done = apply_approved(
-                                ctx, store, library, profile, ap,
-                                auto_submit=do_submit, unattended=True, notify=_plain,
-                            )  # fmt: skip
-                        console.print(
-                            f"forms: {done.filled} filled, {done.applied} applied, "
-                            f"{done.waiting} left for you"
-                        )
-                    except BrowserError as e:
-                        console.print(f"[red]browser:[/] {escape(str(e))}")
-                else:
-                    console.print("no new approved company-form jobs")
-                _export(store, settings)
+            _stage("cycle", lambda: _one_cycle(settings, companies, library, profile, threshold,
+                                               do_submit, browser))  # fmt: skip
             if cycles is not None and n >= cycles:
                 break
             console.print(f"sleeping {every} min (next cycle {_after(every)})")
             time.sleep(every * 60)
     except KeyboardInterrupt:
         console.print("[yellow]Autopilot stopped (progress is saved).[/]")
+
+
+def _stage(name: str, fn: Callable[[], object]) -> object:
+    """Run one loop stage. Any error (Ollama down, a locked database, a broken feed, a bad
+    settings edit...) is printed and the loop carries on with the next stage / cycle: an
+    unattended run must not die while nobody is watching. Ctrl+C still stops it."""
+    try:
+        return fn()
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:  # noqa: BLE001 - includes typer.Exit from _fail()
+        detail = str(e).splitlines()[0][:200] if str(e) else ""
+        console.print(f"[red]{name} failed:[/] {escape(type(e).__name__)} {escape(detail)}")
+        return None
+
+
+def _one_cycle(settings, companies, library, profile, threshold, do_submit, browser) -> None:
+    ap = settings.autopilot
+    with _store(settings) as store:
+
+        def fetch() -> None:
+            with Feeds(delay_s=ap.request_delay_s) as feeds:
+                stats = fetch_all(store, feeds, ap, companies, notify=_plain)
+            console.print(f"fetched: {stats.seen} relevant, {stats.new} new")
+
+        def approve() -> None:
+            n = auto_approve(store, threshold, library.ids, notify=_plain)
+            console.print(f"auto-approved: {n}")
+
+        def fill() -> None:
+            if remaining_today(store, ap) == 0:
+                console.print("daily limit reached; filling resumes tomorrow")
+                return
+            if not store.approved_for(list(FORM_FILL_PLATFORMS), 1, untried_only=True):
+                console.print("no new approved company-form jobs")
+                return
+            with open_browser(browser) as (ctx, _):
+                done = apply_approved(
+                    ctx, store, library, profile, ap,
+                    auto_submit=do_submit, unattended=True, notify=_plain,
+                )  # fmt: skip
+            console.print(
+                f"forms: {done.filled} filled, {done.applied} applied, "
+                f"{done.waiting} left for you, {done.skipped} skipped"
+            )
+
+        _stage("fetch", fetch)
+        _stage("decide", lambda: _run_decide(store, settings, limit=None))
+        _stage("auto-approve", approve)
+        _stage("fill", fill)
+        _stage("excel", lambda: _export(store, settings))
+
+
+@auto_app.command("undo")
+def auto_undo(job_id: Annotated[int, typer.Argument(help="Job # from the Excel sheet.")]) -> None:
+    """Undo an "applied" the autopilot recorded (job goes back to approved)."""
+    settings = load_settings()
+    with _store(settings) as store:
+        try:
+            store.undo_bot_applied(job_id)
+        except ReviewError as e:
+            _fail(str(e))
+        _export(store, settings)
+    console.print(f"Job #{job_id} is back in the approved list.")
 
 
 @auto_app.command("export")

@@ -25,7 +25,7 @@ from jobbot.dashboard.view import (
     job_card,
     md_escape,
     resume_choices,
-    safe_indeed_url,
+    safe_job_url,
     yes_no,
 )
 from jobbot.db import REVIEW_NOTE_MAX_CHARS, JobStore, ReviewError, effective_resume
@@ -290,7 +290,7 @@ def _manual_tab(store: JobStore, db_path: Path, total: int, limit: int) -> None:
         with st.container(border=True):
             st.text(f"#{row['id']} {row['title']} @ {row['company']} | {row['location'] or '-'}")
             st.text(f"Resume: {effective_resume(row) or '-'}")
-            _job_link(row["url"], safe_indeed_url(row["url"]), key=f"mlink-{row['id']}")
+            _job_link(row["url"], safe_job_url(row["url"]), key=f"mlink-{row['id']}")
             st.button(
                 "Mark as applied",
                 key=f"applied-{row['id']}",

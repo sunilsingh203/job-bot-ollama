@@ -93,7 +93,7 @@ class Feeds:
             time.sleep(wait)
         try:
             r = self.client.get(url, params={k: v for k, v in params.items() if v is not None})
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
             raise SourceError(f"{url}: {e}") from e
         finally:
             self._last = time.monotonic()
@@ -214,7 +214,10 @@ class Feeds:
                     job.location += " (India)"
                 if not keep(job):
                     continue
-                detail = self.json(f"{base}/{j.get('id')}")
+                try:
+                    detail = self.json(f"{base}/{j.get('id')}")
+                except SourceError:
+                    continue  # this posting's detail is gone; the others still count
                 sections = ((detail or {}).get("jobAd") or {}).get("sections") or {}
                 job.description = "\n\n".join(
                     f"{s.get('title', '')}\n{html_to_text(s.get('text'))}"
