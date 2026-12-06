@@ -17,12 +17,14 @@ from rich.table import Table
 
 from jobbot.autopilot.apply import apply_approved, auto_approve, remaining_today
 from jobbot.autopilot.discover import CANDIDATES_FILE, discover, load_candidates
+from jobbot.autopilot.excel import export_applications
 from jobbot.autopilot.fetch import fetch_all, load_companies
 from jobbot.autopilot.sources import FORM_FILL_PLATFORMS, Feeds
 from jobbot.browser import (
     BrowserError,
     HumanActionTimeout,
     PageLoadError,
+    display_path,
     open_browser,
     wait_for_human,
 )
@@ -648,6 +650,7 @@ def auto_apply(
         except KeyboardInterrupt:
             console.print("[yellow]Stopped (progress is saved).[/]")
             raise typer.Exit(1) from None
+        _export(store, settings)
     console.print(
         f"[bold]Done:[/] {stats.filled} filled, {stats.applied} applied, "
         f"{stats.waiting} waiting for you, {stats.skipped} skipped"
@@ -723,12 +726,30 @@ def auto_loop(
                         console.print(f"[red]browser:[/] {escape(str(e))}")
                 else:
                     console.print("no new approved company-form jobs")
+                _export(store, settings)
             if cycles is not None and n >= cycles:
                 break
             console.print(f"sleeping {every} min (next cycle {_after(every)})")
             time.sleep(every * 60)
     except KeyboardInterrupt:
         console.print("[yellow]Autopilot stopped (progress is saved).[/]")
+
+
+@auto_app.command("export")
+def auto_export() -> None:
+    """Write data/applications.xlsx: applied jobs, jobs that need you, and a summary."""
+    settings = load_settings()
+    with _store(settings) as store:
+        _export(store, settings)
+
+
+def _export(store: JobStore, settings: Settings) -> None:
+    try:
+        path = export_applications(store, settings.data_dir, notify=_plain)
+    except OSError as e:
+        console.print(f"[yellow]Excel export failed:[/] {escape(str(e))}")
+        return
+    console.print(f"Excel: {display_path(path)}")
 
 
 def _after(minutes: int) -> str:

@@ -21,6 +21,12 @@ auto fetch ──▶ decide (local LLM) ──▶ auto-approve (score ≥ N) ─
 - **Apply:** opens each approved Greenhouse/Lever/Ashby form in a visible Chrome window (separate profile `browser_profile_ats/`), uploads the chosen resume and fills fields from `profile.yaml`.
   - **Attended** (`auto apply`): you check the form and click Submit. The tool sees the thank-you page and marks the job `applied`.
   - **Unattended** (`auto loop --submit`): it clicks Submit only when every required field was answered from your profile. It skips a form that shows a CAPTCHA or needs answers it doesn't have, and leaves that job approved for you.
+- **Excel log:** `data/applications.xlsx` (gitignored) is rebuilt after every `auto apply` and every loop cycle, or with `jobbot auto export`. It has three sheets:
+  - **Applied:** date, company, title, location, source, resume, score, who submitted, link.
+  - **Needs you:** jobs the filler couldn't finish, and what was missing.
+  - **Summary:** counts per status and applications per day.
+
+  Scraped text is always written as plain text, never as a formula. If the file is open in Excel, a dated copy is written next to it.
 - **Records:** every fill/apply is logged in `job_events` (`bot_filled`, `bot_applied`). The daily cap counts `bot_filled`.
 
 ## Why not LinkedIn / Wellfound / Naukri / Indeed bots

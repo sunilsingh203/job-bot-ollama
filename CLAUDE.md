@@ -251,6 +251,7 @@ jobbot auto discover [-c slug]         # find companies' Greenhouse/Lever/Ashby 
 jobbot auto fetch [-s source] [--decide]   # read all public job feeds -> data/jobs.db
 jobbot auto apply [--limit N] [--submit]   # fill approved company forms; you (or --submit) click Submit
 jobbot auto loop --min-score 75 [--submit] [--every 120]   # unattended: fetch, decide, approve, fill, repeat
+jobbot auto export                     # data/applications.xlsx (also written after every apply/loop cycle)
 ```
 
 Planned: `jobbot fill` (fill approved jobs, stop before submit), `pytest -m llm`.

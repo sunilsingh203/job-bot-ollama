@@ -396,3 +396,56 @@ def test_keka_jobs_carry_experience_and_country():
     assert job.description.startswith("Experience: 0 - 2 Years")
     assert job.url == "https://cars24.keka.com/careers/jobdetails/5"
     assert job.easy_apply is False  # Keka's own form: applied by hand (manual list)
+
+
+# ------------------------------------------------------------------ excel
+
+
+def test_excel_export_lists_applied_and_needs_you(store, tmp_path):
+    from openpyxl import load_workbook
+
+    from jobbot.autopilot.excel import SUBMITTED_BY_BOT, export_applications
+
+    done = _pending(store, "a:1", "greenhouse", 90)
+    store.approve(done, known_resume_ids=LIBRARY)
+    store.record_filled(done, "filled 8 | resume ok")
+    store.record_applied(done, f"{SUBMITTED_BY_BOT} | filled 8 | resume ok")
+    stuck = _pending(store, "a:2", "lever", 88)
+    store.approve(stuck, known_resume_ids=LIBRARY)
+    store.record_filled(stuck, "filled 5 | resume ok | needs you: Gender")
+    store.conn.execute(  # scraped text that looks like a formula must stay text
+        "UPDATE jobs SET company = '=HYPERLINK(\"http://x\")', url = ? WHERE id = ?",
+        ("https://job-boards.greenhouse.io/acme/jobs/1", done),
+    )
+    store.conn.commit()
+
+    path = export_applications(store, tmp_path, notify=lambda m: None)
+    assert path == tmp_path / "applications.xlsx"
+    wb = load_workbook(path)
+    applied = list(wb["Applied"].iter_rows(min_row=2, values_only=True))
+    assert len(applied) == 1
+    row = applied[0]
+    assert row[1] == '=HYPERLINK("http://x")'  # stored as text, not a formula
+    assert wb["Applied"].cell(row=2, column=2).data_type == "s"
+    assert row[7] == "Autopilot"
+    assert wb["Applied"].cell(row=2, column=9).hyperlink.target.startswith("https://")
+    needs = list(wb["Needs you"].iter_rows(min_row=2, values_only=True))
+    assert [r[7] for r in needs] == [stuck]
+    assert "Gender" in needs[0][5]
+
+
+def test_excel_export_when_file_is_locked(store, tmp_path, monkeypatch):
+    from jobbot.autopilot import excel
+
+    real_replace = excel.os.replace
+
+    def locked(src, dst):
+        if str(dst).endswith("applications.xlsx"):
+            raise PermissionError("in use")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(excel.os, "replace", locked)
+    msgs: list[str] = []
+    path = excel.export_applications(store, tmp_path, notify=msgs.append)
+    assert path.name.startswith("applications-") and path.exists()
+    assert "open in Excel" in msgs[0]

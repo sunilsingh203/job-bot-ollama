@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from playwright.sync_api import BrowserContext
 from playwright.sync_api import Error as PlaywrightError
 
+from jobbot.autopilot.excel import SUBMITTED_BY_BOT, SUBMITTED_BY_YOU
 from jobbot.autopilot.filler import (
     ProfileAnswers,
     apply_url,
@@ -129,9 +130,11 @@ def apply_approved(
             if i < len(rows):
                 human_pause(5, 15)
             continue
+        bot_clicked = False
         if submit_myself and result.complete and not captcha_showing(page):
             notify("    auto_submit is on and every required field is filled: clicking Submit")
-            if not click_submit(page):
+            bot_clicked = click_submit(page)
+            if not bot_clicked:
                 notify("    no Submit button found; please submit by hand")
         else:
             why = "check the form" if result.complete else "fill the missing answers"
@@ -141,7 +144,8 @@ def apply_approved(
             )
         outcome = wait_for_confirmation(page, form_url, s.submit_wait_s)
         if outcome == "confirmed":
-            store.record_applied(row["id"], result.summary())
+            who = SUBMITTED_BY_BOT if bot_clicked else SUBMITTED_BY_YOU
+            store.record_applied(row["id"], f"{who} | {result.summary()}")
             stats.applied += 1
             notify("    applied (confirmation page seen)")
         elif outcome == "closed":
@@ -180,7 +184,7 @@ def _unattended_submit(page, form_url: str, complete: bool, submit: bool, notify
 
 def _finish(store: JobStore, job_id: int, outcome: str, summary: str, stats, notify) -> None:
     if outcome == "confirmed":
-        store.record_applied(job_id, summary)
+        store.record_applied(job_id, f"{SUBMITTED_BY_BOT} | {summary}")
         stats.applied += 1
         notify("    applied (confirmation page seen)")
     elif outcome == "closed":
