@@ -26,6 +26,7 @@ from jobbot.autopilot.fetch import Relevance, fetch_all, load_companies
 from jobbot.autopilot.gmail import TOKEN_FILE as GMAIL_TOKEN_FILE
 from jobbot.autopilot.gmail import Gmail, GmailError, read_eml_dir
 from jobbot.autopilot.gmail import connect as gmail_connect
+from jobbot.autopilot.liveness import sweep_closed
 from jobbot.autopilot.resolve import BoardFinder
 from jobbot.autopilot.sources import FORM_FILL_PLATFORMS, Feeds
 from jobbot.browser import (
@@ -699,7 +700,10 @@ def auto_apply(
         left = remaining_today(store, settings.autopilot)
         console.print(f"Forms left today: {left} / {settings.autopilot.daily_apply_limit}")
         try:
-            with open_browser(browser) as (ctx, _):
+            with (
+                Feeds(delay_s=settings.autopilot.request_delay_s) as feeds,
+                open_browser(browser) as (ctx, _),
+            ):
                 stats = apply_approved(
                     ctx,
                     store,
@@ -710,6 +714,7 @@ def auto_apply(
                     auto_submit=submit,
                     bank=bank,
                     questions=questions,
+                    feeds=feeds,
                     notify=_plain,
                 )
         except BrowserError as e:
@@ -720,7 +725,8 @@ def auto_apply(
         _export(store, settings)
     console.print(
         f"[bold]Done:[/] {stats.filled} filled, {stats.applied} applied, "
-        f"{stats.waiting} waiting for you, {stats.skipped} skipped"
+        f"{stats.waiting} waiting for you, {stats.skipped} skipped, "
+        f"{stats.closed} closed, {stats.not_eligible} not eligible"
     )
     _questions_hint(bank, questions)
 
@@ -819,17 +825,23 @@ def _one_cycle(settings, companies, library, profile, threshold, do_submit, brow
                 console.print("no new approved company-form jobs")
                 _questions_hint(bank, questions)
                 return
-            with open_browser(browser) as (ctx, _):
+            with Feeds(delay_s=ap.request_delay_s) as feeds, open_browser(browser) as (ctx, _):
                 done = apply_approved(
                     ctx, store, library, profile, ap,
                     auto_submit=do_submit, unattended=True,
-                    bank=bank, questions=questions, notify=_plain,
+                    bank=bank, questions=questions, feeds=feeds, notify=_plain,
                 )  # fmt: skip
             console.print(
                 f"forms: {done.filled} filled, {done.applied} applied, "
-                f"{done.waiting} left for you, {done.skipped} skipped"
+                f"{done.waiting} left for you, {done.skipped} skipped, "
+                f"{done.closed} closed, {done.not_eligible} not eligible"
             )
             _questions_hint(bank, questions)
+
+        def sweep() -> None:
+            with Feeds(delay_s=ap.request_delay_s) as feeds:
+                st = sweep_closed(store, feeds, data_dir=settings.data_dir, notify=_plain)
+            console.print(f"closed postings: {st.closed} of {st.checked} checked")
 
         def alerts() -> None:
             if not (settings.data_dir / GMAIL_TOKEN_FILE).exists():
@@ -839,6 +851,7 @@ def _one_cycle(settings, companies, library, profile, threshold, do_submit, brow
         _stage("fetch", fetch)
         _stage("alerts", alerts)
         _stage("decide", lambda: _run_decide(store, settings, limit=None))
+        _stage("closed postings", sweep)
         _stage("auto-approve", approve)
         _stage("fill", fill)
         _stage("excel", lambda: _export(store, settings))
@@ -911,15 +924,44 @@ def _read_alerts(store: JobStore, settings: Settings, companies, *, eml_dir: Pat
 
 @auto_app.command("undo")
 def auto_undo(job_id: Annotated[int, typer.Argument(help="Job # from the Excel sheet.")]) -> None:
-    """Undo an "applied" the autopilot recorded (job goes back to approved)."""
+    """Undo what the autopilot recorded: an "applied" (back to approved) or a skip for a
+    closed posting / not eligible (back to the review queue)."""
     settings = load_settings()
     with _store(settings) as store:
+        row = store.get(job_id)
+        if row is None:
+            _fail(f"No job #{job_id}.")
         try:
-            store.undo_bot_applied(job_id)
+            if row["status"] == "skipped":
+                store.undo_bot_skipped(job_id)
+                done = f"Job #{job_id} is back in the review queue."
+            else:
+                store.undo_bot_applied(job_id)
+                done = f"Job #{job_id} is back in the approved list."
         except ReviewError as e:
             _fail(str(e))
         _export(store, settings)
-    console.print(f"Job #{job_id} is back in the approved list.")
+    console.print(done)
+
+
+@auto_app.command("sweep")
+def auto_sweep(
+    limit: Annotated[int, typer.Option(min=1, help="Check at most N postings.")] = 500,
+) -> None:
+    """Move closed postings out of the review queue and the approved list.
+
+    Asks each Greenhouse / Lever / Ashby job's own API whether the posting still exists (no
+    browser). Closed ones become `skipped` ("closed: ..."); `jobbot auto undo ID` reverses one.
+    A posting seen open is not checked again for a day. `auto loop` does this every cycle.
+    """
+    settings = load_settings()
+    with _store(settings) as store:
+        with Feeds(delay_s=settings.autopilot.request_delay_s) as feeds:
+            st = sweep_closed(store, feeds, limit=limit, data_dir=settings.data_dir, notify=_plain)
+        _export(store, settings)
+    console.print(
+        f"[bold]{st.closed} closed[/] of {st.checked} checked ({st.unknown} could not be checked)"
+    )
 
 
 @auto_app.command("questions")

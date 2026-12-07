@@ -393,6 +393,8 @@ def _call(store: JobStore, action: str, job_id: int) -> None:
         "bot_filled": lambda: store.record_filled(job_id, "filled 5"),
         "bot_applied": lambda: store.record_applied(job_id),
         "undo_bot_applied": lambda: store.undo_bot_applied(job_id),
+        "bot_skipped": lambda: store.record_skipped(job_id, "closed: gone"),
+        "undo_bot_skipped": lambda: store.undo_bot_skipped(job_id),
     }
     calls[action]()
 

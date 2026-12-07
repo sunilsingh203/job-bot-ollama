@@ -16,11 +16,14 @@ from jobbot.autopilot.filler import (
     apply_url,
     captcha_showing,
     click_submit,
+    collect_fields,
     fill_form,
     snapshot_form,
     wait_for_confirmation,
 )
-from jobbot.autopilot.sources import FORM_FILL_PLATFORMS
+from jobbot.autopilot.knockout import knockouts
+from jobbot.autopilot.liveness import mark_closed, still_open
+from jobbot.autopilot.sources import FORM_FILL_PLATFORMS, Feeds
 from jobbot.browser import human_pause
 from jobbot.config import AutopilotSettings, Profile
 from jobbot.db import JobStore, ReviewError, effective_resume
@@ -37,6 +40,8 @@ class ApplyStats:
     applied: int = 0
     skipped: int = 0
     waiting: int = 0  # filled, but no confirmation seen (still approved)
+    closed: int = 0  # posting gone from the company's board: moved to skipped
+    not_eligible: int = 0  # a form question your own answer rules out: moved to skipped
     notes: list[str] = field(default_factory=list)
 
 
@@ -81,6 +86,7 @@ def apply_approved(
     unattended: bool = False,
     bank: AnswerBank | None = None,
     questions: QuestionLog | None = None,
+    feeds: Feeds | None = None,
     notify: Notify = print,
 ) -> ApplyStats:
     """Fill approved company-form jobs one by one.
@@ -93,6 +99,10 @@ def apply_approved(
 
     With an answer bank (`bank` + `questions`): unanswered required questions are logged, and
     jobs whose questions you have answered since are tried again (unattended too).
+
+    With `feeds`: each posting is first checked on the company's job API; a closed one is moved
+    to `skipped` without opening a browser tab. Unattended, a form with a question your own
+    answer rules out (knockout.py) is not filled: the job is moved to `skipped`.
     """
     stats = ApplyStats()
     submit_myself = s.auto_submit if auto_submit is None else auto_submit
@@ -117,6 +127,13 @@ def apply_approved(
     answers = ProfileAnswers(profile, bank)
     for i, row in enumerate(rows, 1):
         notify(f"[{i}/{len(rows)}] #{row['id']} {row['title']} @ {row['company']}")
+        if feeds is not None and still_open(feeds, row["platform"], row["job_key"]) is False:
+            notify("    closed: no longer on the company's job board; moved to skipped")
+            if mark_closed(store, row["id"], notify):
+                stats.closed += 1
+            if questions is not None:
+                questions.forget_job(row["id"])
+            continue
         try:
             _apply_one(
                 ctx,
@@ -175,13 +192,25 @@ def _apply_one(
             page.goto(form_url, wait_until="domcontentloaded", timeout=45_000)
             page.wait_for_timeout(2500)  # let the React forms render
             form = snapshot_form(page)  # before anything is filled or submitted
-            result = fill_form(page, answers, library.path_of(entry), notify)
+            fields = collect_fields(page)
+            ruled_out = knockouts(fields, answers)
+            result = None
+            if not (ruled_out and unattended):
+                result = fill_form(page, answers, library.path_of(entry), notify, fields=fields)
         except PlaywrightError as e:
             notify(f"    could not open/fill the form: {str(e).splitlines()[0]}")
             stats.skipped += 1
             _note_tried(store, row["id"], f"could not open the form: {str(e).splitlines()[0]}")
             return
+        if result is None:  # unattended, and your own answer rules you out: never filled
+            _not_eligible(store, row["id"], ruled_out, stats, notify)
+            if questions is not None:
+                questions.forget_job(row["id"])
+            return
         summary = result.summary()
+        if ruled_out:
+            notify("    careful, your answers may rule you out: " + "; ".join(ruled_out))
+            summary += " | may not be eligible: " + "; ".join(ruled_out)
         try:
             store.record_filled(row["id"], summary)
         except ReviewError as e:
@@ -281,6 +310,20 @@ def _finish(
         notify("    Submit clicked but no confirmation seen: left for you to check")
     elif outcome == "timeout":
         notify("    no confirmation seen: job stays approved")
+
+
+def _not_eligible(
+    store: JobStore, job_id: int, ruled_out: list[str], stats: ApplyStats, notify: Notify
+) -> None:
+    why = "not eligible: " + "; ".join(ruled_out)
+    notify(f"    {why}; moved to skipped (undo: jobbot auto undo {job_id})")
+    try:
+        store.record_skipped(job_id, why)
+    except ReviewError as e:
+        notify(f"    status changed meanwhile ({e}); skipped")
+        stats.skipped += 1
+        return
+    stats.not_eligible += 1
 
 
 def retry_rows(

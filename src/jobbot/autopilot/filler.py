@@ -374,9 +374,16 @@ def collect_fields(page: Page) -> list[Field]:
     return [Field(**f) for f in page.evaluate(COLLECT_JS)]
 
 
-def fill_form(page: Page, answers: ProfileAnswers, resume: Path, notify: Notify) -> FillResult:
+def fill_form(
+    page: Page,
+    answers: ProfileAnswers,
+    resume: Path,
+    notify: Notify,
+    fields: list[Field] | None = None,
+) -> FillResult:
+    """Fill the form's fields (`fields`: already collected with `collect_fields`)."""
     result = FillResult()
-    fields = collect_fields(page)
+    fields = collect_fields(page) if fields is None else fields
     done_groups: set[str] = set()
     for f in fields:
         try:

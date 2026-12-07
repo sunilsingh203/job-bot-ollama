@@ -158,6 +158,9 @@ REVIEW_TRANSITIONS: dict[str, tuple[frozenset[str], str]] = {
     "bot_filled": (frozenset({"approved"}), "approved"),  # form filled; waiting for Submit
     "bot_applied": (frozenset({"approved"}), "applied"),  # confirmation page seen
     "undo_bot_applied": (frozenset({"applied"}), "approved"),  # + latest event check
+    # autopilot: posting closed, or a form question your own answer rules out
+    "bot_skipped": (frozenset({"pending_review", "approved"}), "skipped"),
+    "undo_bot_skipped": (frozenset({"skipped"}), "pending_review"),  # + latest event check
 }
 
 _ACTION_WORDS = {
@@ -170,6 +173,8 @@ _ACTION_WORDS = {
     "bot_filled": "record a filled form",
     "bot_applied": "mark it applied",
     "undo_bot_applied": "undo the autopilot's applied mark",
+    "bot_skipped": "skip it",
+    "undo_bot_skipped": "undo the autopilot's skip",
 }
 
 
@@ -540,6 +545,37 @@ class JobStore:
             return {"review_note": None}, effective_resume(row)
 
         return self._review(job_id, "undo_bot_applied", plan)
+
+    def record_skipped(self, job_id: int, why: str) -> sqlite3.Row:
+        """pending_review | approved -> skipped: the autopilot found the posting closed, or a
+        form question your own answer rules out. `why` is shown as the job's reason."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            return {
+                "review_note": why[:REVIEW_NOTE_MAX_CHARS],
+                "error": why[:1000],
+            }, effective_resume(row)
+
+        return self._review(job_id, "bot_skipped", plan)
+
+    def undo_bot_skipped(self, job_id: int) -> sqlite3.Row:
+        """skipped -> pending_review, only if the latest event is the autopilot's `bot_skipped`
+        (a wrong skip: the job goes back to the review queue)."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            if self._latest_action(job_id) != "bot_skipped":
+                raise ReviewError(
+                    job_id, row["status"], f"job #{job_id} was not skipped by the autopilot"
+                )
+            cleared = {
+                "review_resume_id": None,
+                "review_note": None,
+                "reviewed_at": None,
+                "error": None,
+            }
+            return cleared, row["resume_id"]
+
+        return self._review(job_id, "undo_bot_skipped", plan)
 
     def actions_today(self, actions: Collection[str]) -> int:
         """How many different jobs had events with these actions today (local date)."""
