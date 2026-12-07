@@ -13,3 +13,5 @@ profile.yaml
 config/settings.yaml
 data/
 browser_profile/
+
+browser_profile_ats/

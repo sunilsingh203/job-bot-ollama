@@ -48,12 +48,6 @@ Entry format:
 - **Evidence:** `src/jobbot/platforms/indeed/scanner.py`; indeed-scanner Open questions.
 - **Seen:** 2× (last 2026-11-29: review-dashboard remediation copied the port bounds 1024/65535 into `cli.py`; caught by Claude, moved to `config.DASHBOARD_PORT_MIN/MAX`) · **Clean streak:** 2/3 (2026-11-29: google-sign-in, `CHROME_HANDOFF_S`/`CHROME_POLL_S`/env-var order as named constants, each tested; 2026-12-06: cloudflare-wait used named constants `WAIT_POLL_S`, `WAIT_REMINDER_S`, tested)
 
-## M-005: Wrote files before creating the work's branch
-- **Mistake:** started a docs change by writing `templates/feature-readme.md` on `develop`, then created `docs/developer-readme`. ADR-0006 says to branch before the first file.
-- **Why it matters:** work done on `develop` or `main` by accident can end up committed there without a PR, or mixed with other work.
-- **How to avoid:** the first tool call of any new Lane A/B/C (or docs) piece of work is the branch step: `git status`, fetch, update `develop`, `git switch -c <branch>`. Only then write files.
-- **Evidence:** 2026-11-28, the developer-README workflow change (caught by Claude; the file was untracked and moved to the branch).
-- **Seen:** 1× (last 2026-11-28) · **Clean streak:** 2/3 (2026-11-28: review-dashboard, branch created before the README/spec; 2026-11-29: google-sign-in, branch from updated develop before the README)
 
 ## M-006: URL/host checks done by string suffix on a parsed hostname
 - **Mistake:** `safe_indeed_url` accepted `https://evil.com\.indeed.com/x`: `urlsplit` keeps the `\` in the hostname, the `.indeed.com` suffix matched, but browsers read `\` as `/` and open `evil.com`.
@@ -95,4 +89,18 @@ Entry format:
 - **Why it matters:** broken source or tests; each time cost a ruff/pytest round and a manual repair.
 - **How to avoid:** for scripted edits, write the script to the scratchpad with the Write tool and run it as a file (`.venv/Scripts/python <file>`), or use Edit. Never pipe Python containing backslash escapes through a heredoc.
 - **Evidence:** google-sign-in implementation and remediation (2026-11-29); caught by ruff parse errors and grep.
-- **Seen:** 3× (last 2026-11-29) · **Clean streak:** 1/3 (2026-11-29: google-sign-in review round 2, probe written to a scratchpad file and run as a file)
+- **Seen:** 4× (last 2026-12-06: autopilot, `\b` in a regex became a backspace byte in `filler.py`, and `\t`/`\f` broke a path in the user manual; caught by review and grep) · **Clean streak:** 0/3
+
+## M-012: Added a Co-Authored-By trailer to a commit
+- **Mistake:** the apply-assist docs commit got a `Co-Authored-By: Claude ...` trailer from the harness's attribution reminder, although the developer wants no trailer and no "Claude" in commit messages.
+- **Why it matters:** commit history the developer doesn't want; amending is only safe before a push.
+- **How to avoid:** before every `git commit`, write the message with no trailer and no "Claude"; the developer's preference overrides the harness attribution reminder. Check with `git log -1 --format=%B` before any push.
+- **Evidence:** 2026-12-06, apply-assist docs commit (caught by Claude, amended before push to `4e1fde2`).
+- **Seen:** 1× (last 2026-12-06) · **Clean streak:** 1/3 (2026-12-06: autopilot commit, no trailer)
+
+## M-013: Success detected from page text without a before-baseline
+- **Mistake:** the form filler took "thank you for applying" anywhere on the page, or any URL change, as proof of submission; job ads and redirects could produce a false "applied".
+- **Why it matters:** the user believes they applied when nothing was sent, which is the worst failure of this tool.
+- **How to avoid:** record the page state before acting (`snapshot_form`) and confirm only on a change caused by the action (new thanks URL, or new confirmation text with the Submit button gone); test the ad-text and redirect cases.
+- **Evidence:** `src/jobbot/autopilot/filler.py` `submitted()`; autopilot code review H1 and mock E2E run (2026-12-06).
+- **Seen:** 1× (last 2026-12-06) · **Clean streak:** 0/3

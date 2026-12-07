@@ -5,6 +5,9 @@ from __future__ import annotations
 import math
 import os
 import subprocess
+import time
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -14,11 +17,22 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from jobbot.autopilot.alerts import ingest
+from jobbot.autopilot.apply import apply_approved, auto_approve, remaining_today
+from jobbot.autopilot.discover import CANDIDATES_FILE, discover, load_candidates
+from jobbot.autopilot.excel import export_applications
+from jobbot.autopilot.fetch import Relevance, fetch_all, load_companies
+from jobbot.autopilot.gmail import TOKEN_FILE as GMAIL_TOKEN_FILE
+from jobbot.autopilot.gmail import Gmail, GmailError, read_eml_dir
+from jobbot.autopilot.gmail import connect as gmail_connect
+from jobbot.autopilot.resolve import BoardFinder
+from jobbot.autopilot.sources import FORM_FILL_PLATFORMS, Feeds
 from jobbot.browser import (
     BrowserError,
     ChromeExit,
     HumanActionTimeout,
     PageLoadError,
+    display_path,
     find_chrome,
     open_browser,
     plain_chrome_command,
@@ -39,7 +53,7 @@ from jobbot.config import (
     read_yaml,
 )
 from jobbot.dashboard.launch import port_in_use, streamlit_command, streamlit_env
-from jobbot.db import JobStore, row_decision
+from jobbot.db import JobStore, ReviewError, row_decision
 from jobbot.llm.client import LLMError, OllamaClient
 from jobbot.matcher.decide import Matcher
 from jobbot.models import Decision, Job
@@ -573,6 +587,341 @@ def dashboard(
     except KeyboardInterrupt:
         raise typer.Exit(0) from None
     raise typer.Exit(result.returncode)
+
+
+# ---------------------------------------------------------------- autopilot (experiment)
+
+auto_app = typer.Typer(
+    no_args_is_help=True,
+    help="Autopilot: public job feeds + company-form filler (experiment).",
+)
+app.add_typer(auto_app, name="auto")
+
+
+@auto_app.command("discover")
+def auto_discover(
+    company: Annotated[
+        list[str] | None, typer.Option("--company", "-c", help="Only check these slugs.")
+    ] = None,
+) -> None:
+    """Find which job board (Greenhouse/Lever/Ashby) each candidate company uses.
+
+    Candidates: config/company_candidates.txt. Companies with open jobs in India or remote are
+    added to config/companies.yaml.
+    """
+    settings = load_settings()
+    slugs = [c.lower() for c in company] if company else load_candidates(settings.config_dir)
+    if not slugs:
+        _fail(f"No candidates: add company slugs to {settings.config_dir / CANDIDATES_FILE}")
+    console.print(f"Checking {len(slugs)} companies on Greenhouse, Lever and Ashby...")
+    with Feeds(delay_s=0.35) as feeds:
+        hits = discover(feeds, settings.config_dir, slugs, notify=_plain)
+    console.print(f"[bold]{len(hits)} boards with jobs in India/remote[/] -> config/companies.yaml")
+
+
+@auto_app.command("fetch")
+def auto_fetch(
+    source: Annotated[
+        list[str] | None, typer.Option("--source", "-s", help="Only these sources.")
+    ] = None,
+    decide: Annotated[bool, typer.Option(help="Run the LLM on new jobs afterwards.")] = False,
+) -> None:
+    """Read every job feed (company boards + remote boards) and store relevant new jobs."""
+    try:
+        settings = load_settings()
+        companies = load_companies(settings.config_dir)
+    except ConfigError as e:
+        _fail(str(e))
+    with _store(settings) as store:
+        console.print("Reading job feeds...")
+        with Feeds(delay_s=settings.autopilot.request_delay_s) as feeds:
+            try:
+                stats = fetch_all(
+                    store, feeds, settings.autopilot, companies, only=source, notify=_plain
+                )
+            except KeyboardInterrupt:
+                console.print("[yellow]Fetch interrupted (progress is saved).[/]")
+                raise typer.Exit(1) from None
+        errors = [k for k, v in stats.by_source.items() if v.error]
+        console.print(
+            f"[bold]Fetch done:[/] {stats.seen} relevant jobs, {stats.new} new"
+            + (f", {len(errors)} feeds failed" if errors else "")
+        )
+        if stats.stopped_at_cap:
+            console.print(
+                f"[yellow]Stopped at autopilot.max_new_per_run "
+                f"({settings.autopilot.max_new_per_run}).[/]"
+            )
+        if decide:
+            _run_decide(store, settings, limit=None)
+            _maybe_auto_approve(store, settings)
+
+
+def _maybe_auto_approve(store: JobStore, settings: Settings) -> None:
+    threshold = settings.autopilot.auto_approve_min_score
+    if threshold is None:
+        console.print("Review the new jobs: jobbot dashboard")
+        return
+    library = load_library(settings.resumes_dir)
+    n = auto_approve(store, threshold, library.ids, notify=_plain)
+    console.print(f"Auto-approved {n} company-form jobs with score >= {threshold}.")
+
+
+@auto_app.command("apply")
+def auto_apply(
+    limit: Annotated[int | None, typer.Option(min=1, help="Fill at most N forms.")] = None,
+    submit: Annotated[
+        bool | None,
+        typer.Option(
+            "--submit/--no-submit",
+            help="Click Submit yourself when every required field is filled "
+            "(default: autopilot.auto_submit, false).",
+        ),
+    ] = None,
+) -> None:
+    """Fill approved Greenhouse / Lever / Ashby applications in a visible Chrome window."""
+    try:
+        settings = load_settings()
+        library = load_library(settings.resumes_dir)
+        profile = load_profile()
+    except ConfigError as e:
+        _fail(str(e))
+    browser = settings.browser.model_copy(update={"profile_dir": settings.autopilot.profile_dir})
+    with _store(settings) as store:
+        left = remaining_today(store, settings.autopilot)
+        console.print(f"Forms left today: {left} / {settings.autopilot.daily_apply_limit}")
+        try:
+            with open_browser(browser) as (ctx, _):
+                stats = apply_approved(
+                    ctx,
+                    store,
+                    library,
+                    profile,
+                    settings.autopilot,
+                    limit=limit,
+                    auto_submit=submit,
+                    notify=_plain,
+                )
+        except BrowserError as e:
+            _fail(str(e))
+        except KeyboardInterrupt:
+            console.print("[yellow]Stopped (progress is saved).[/]")
+            raise typer.Exit(1) from None
+        _export(store, settings)
+    console.print(
+        f"[bold]Done:[/] {stats.filled} filled, {stats.applied} applied, "
+        f"{stats.waiting} waiting for you, {stats.skipped} skipped"
+    )
+
+
+@auto_app.command("loop")
+def auto_loop(
+    every: Annotated[int, typer.Option(min=10, help="Minutes between cycles.")] = 120,
+    min_score: Annotated[
+        int | None,
+        typer.Option(help="Auto-approve jobs scored >= this (default: autopilot setting)."),
+    ] = None,
+    submit: Annotated[
+        bool | None,
+        typer.Option(
+            "--submit/--no-submit",
+            help="Click Submit on complete forms (default: autopilot.auto_submit).",
+        ),
+    ] = None,
+    cycles: Annotated[int | None, typer.Option(help="Stop after N cycles.")] = None,
+) -> None:
+    """Run unattended: fetch -> decide -> auto-approve -> fill (and submit) -> sleep -> repeat.
+
+    Incomplete forms and CAPTCHAs are skipped and left approved for you. Stops at the daily
+    limit until the next day. Keep the laptop awake; Ctrl+C stops it.
+    """
+    try:
+        settings = load_settings()
+        companies = load_companies(settings.config_dir)
+        library = load_library(settings.resumes_dir)
+        profile = load_profile()
+    except ConfigError as e:
+        _fail(str(e))
+    ap = settings.autopilot
+    threshold = min_score if min_score is not None else ap.auto_approve_min_score
+    if threshold is None:
+        _fail("Set a score for auto-approval: --min-score 75 (or autopilot.auto_approve_min_score)")
+    do_submit = ap.auto_submit if submit is None else submit
+    browser = settings.browser.model_copy(update={"profile_dir": ap.profile_dir})
+    console.print(
+        f"[bold]Autopilot loop[/]: every {every} min | auto-approve >= {threshold} | "
+        f"submit: {'yes' if do_submit else 'no (fill only)'} | "
+        f"daily limit {ap.daily_apply_limit}. Ctrl+C to stop."
+    )
+    n = 0
+    try:
+        while cycles is None or n < cycles:
+            n += 1
+            console.rule(f"cycle {n} - {datetime.now():%Y-%m-%d %H:%M}")
+            _stage("cycle", lambda: _one_cycle(settings, companies, library, profile, threshold,
+                                               do_submit, browser))  # fmt: skip
+            if cycles is not None and n >= cycles:
+                break
+            console.print(f"sleeping {every} min (next cycle {_after(every)})")
+            time.sleep(every * 60)
+    except KeyboardInterrupt:
+        console.print("[yellow]Autopilot stopped (progress is saved).[/]")
+
+
+def _stage(name: str, fn: Callable[[], object]) -> object:
+    """Run one loop stage. Any error (Ollama down, a locked database, a broken feed, a bad
+    settings edit...) is printed and the loop carries on with the next stage / cycle: an
+    unattended run must not die while nobody is watching. Ctrl+C still stops it."""
+    try:
+        return fn()
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:  # noqa: BLE001 - includes typer.Exit from _fail()
+        detail = str(e).splitlines()[0][:200] if str(e) else ""
+        console.print(f"[red]{name} failed:[/] {escape(type(e).__name__)} {escape(detail)}")
+        return None
+
+
+def _one_cycle(settings, companies, library, profile, threshold, do_submit, browser) -> None:
+    ap = settings.autopilot
+    with _store(settings) as store:
+
+        def fetch() -> None:
+            with Feeds(delay_s=ap.request_delay_s) as feeds:
+                stats = fetch_all(store, feeds, ap, companies, notify=_plain)
+            console.print(f"fetched: {stats.seen} relevant, {stats.new} new")
+
+        def approve() -> None:
+            n = auto_approve(store, threshold, library.ids, notify=_plain)
+            console.print(f"auto-approved: {n}")
+
+        def fill() -> None:
+            if remaining_today(store, ap) == 0:
+                console.print("daily limit reached; filling resumes tomorrow")
+                return
+            if not store.approved_for(list(FORM_FILL_PLATFORMS), 1, untried_only=True):
+                console.print("no new approved company-form jobs")
+                return
+            with open_browser(browser) as (ctx, _):
+                done = apply_approved(
+                    ctx, store, library, profile, ap,
+                    auto_submit=do_submit, unattended=True, notify=_plain,
+                )  # fmt: skip
+            console.print(
+                f"forms: {done.filled} filled, {done.applied} applied, "
+                f"{done.waiting} left for you, {done.skipped} skipped"
+            )
+
+        def alerts() -> None:
+            if not (settings.data_dir / GMAIL_TOKEN_FILE).exists():
+                return  # Gmail not connected: alert emails are optional
+            _read_alerts(store, settings, companies, eml_dir=None)
+
+        _stage("fetch", fetch)
+        _stage("alerts", alerts)
+        _stage("decide", lambda: _run_decide(store, settings, limit=None))
+        _stage("auto-approve", approve)
+        _stage("fill", fill)
+        _stage("excel", lambda: _export(store, settings))
+
+
+@auto_app.command("alerts")
+def auto_alerts(
+    connect: Annotated[
+        bool, typer.Option("--connect", help="One-time: allow read-only Gmail access.")
+    ] = False,
+    eml_dir: Annotated[
+        Path | None, typer.Option(help="Read saved .eml files from this folder instead of Gmail.")
+    ] = None,
+    decide: Annotated[bool, typer.Option(help="Run the LLM on new jobs afterwards.")] = False,
+) -> None:
+    """Read your LinkedIn / Indeed / Naukri / Wellfound job-alert emails into jobbot.
+
+    Jobs also posted on the company's own Greenhouse / Lever / Ashby board are stored as
+    that posting (the form filler can apply); the rest go to the dashboard's Manual list.
+    Gmail is read-only and only messages matching autopilot.alerts_query are read.
+    """
+    try:
+        settings = load_settings()
+        companies = load_companies(settings.config_dir)
+    except ConfigError as e:
+        _fail(str(e))
+    if connect:
+        try:
+            gmail_connect(settings.data_dir, notify=_plain)
+        except GmailError as e:
+            _fail(str(e))
+        return
+    with _store(settings) as store:
+        try:
+            _read_alerts(store, settings, companies, eml_dir=eml_dir)
+        except GmailError as e:
+            _fail(str(e))
+        if decide:
+            _run_decide(store, settings, limit=None)
+            _maybe_auto_approve(store, settings)
+
+
+def _read_alerts(store: JobStore, settings: Settings, companies, *, eml_dir: Path | None) -> None:
+    ap = settings.autopilot
+    if eml_dir is not None:
+        messages = list(read_eml_dir(eml_dir))
+        source = f"{len(messages)} .eml files"
+    else:
+        with Gmail(settings.data_dir) as gmail:
+            messages = list(gmail.messages(ap.alerts_query, ap.alerts_max))
+        source = f"{len(messages)} emails matching '{ap.alerts_query}'"
+    console.print(f"Reading job alerts: {source}")
+    with Feeds(delay_s=ap.request_delay_s) as feeds:
+        finder = (
+            BoardFinder(feeds, settings.data_dir, companies)
+            if ap.alerts_find_company_form
+            else None
+        )
+        stats = ingest(messages, store, Relevance(ap), finder, notify=_plain)
+        if finder is not None:
+            finder.save()
+    console.print(
+        f"alerts: {stats.alert_emails} alert emails, {stats.jobs} jobs | "
+        f"{stats.on_company_form} on a company form (auto-apply), {stats.manual} to apply by "
+        f"hand, {stats.known} already known, {stats.filtered} not relevant"
+    )
+    for err in stats.errors[:5]:
+        console.print(f"[yellow]skipped:[/] {escape(err)}")
+
+
+@auto_app.command("undo")
+def auto_undo(job_id: Annotated[int, typer.Argument(help="Job # from the Excel sheet.")]) -> None:
+    """Undo an "applied" the autopilot recorded (job goes back to approved)."""
+    settings = load_settings()
+    with _store(settings) as store:
+        try:
+            store.undo_bot_applied(job_id)
+        except ReviewError as e:
+            _fail(str(e))
+        _export(store, settings)
+    console.print(f"Job #{job_id} is back in the approved list.")
+
+
+@auto_app.command("export")
+def auto_export() -> None:
+    """Write data/applications.xlsx: applied jobs, jobs that need you, and a summary."""
+    settings = load_settings()
+    with _store(settings) as store:
+        _export(store, settings)
+
+
+def _export(store: JobStore, settings: Settings) -> None:
+    try:
+        path = export_applications(store, settings.data_dir, notify=_plain)
+    except OSError as e:
+        console.print(f"[yellow]Excel export failed:[/] {escape(str(e))}")
+        return
+    console.print(f"Excel: {display_path(path)}")
+
+
+def _after(minutes: int) -> str:
+    return f"{datetime.now() + timedelta(minutes=minutes):%H:%M}"
 
 
 if __name__ == "__main__":

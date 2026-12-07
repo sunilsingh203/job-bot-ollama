@@ -444,3 +444,43 @@ def test_bulk_approve_with_note(db_path, resumes_dir):
     with JobStore(db_path) as store:
         row = store.get(a)
     assert row["status"] == "approved" and row["review_note"] == "batch ok"
+
+
+def page_with_profile(db_path: str, resumes_dir: str, profile_path: str) -> None:
+    from pathlib import Path
+
+    from jobbot.dashboard.app import render
+
+    render(Path(db_path), Path(resumes_dir), list_limit=200, profile_path=Path(profile_path))
+
+
+def test_manual_tab_shows_resume_path_and_answers_to_copy(db_path, resumes_dir, tmp_path):
+    add_job(db_path, "m1", "manual")
+    profile = tmp_path / "profile.yaml"
+    profile.write_text(
+        "name: Test Person\ntotal_experience_years: 0.8\nemail: test@example.com\n"
+        "notice_period_days: 30\ncustom_answers:\n  - match: relative\n    answer: 'No'\n",
+        encoding="utf-8",
+    )
+    at = AppTest.from_function(
+        page_with_profile,
+        kwargs={"db_path": str(db_path), "resumes_dir": str(resumes_dir),
+                "profile_path": str(profile)},
+        default_timeout=TIMEOUT_S,
+    )  # fmt: skip
+    at.run()
+    assert not at.exception, at.exception
+    codes = [c.value for c in at.code]
+    assert "test@example.com" in codes and "30 days" in codes and "No" in codes
+    assert any(c.endswith(".pdf") for c in codes)  # the resume file to upload
+    assert any(e.label.startswith("Answers to copy") for e in at.expander)
+
+
+def test_ready_answers_only_profile_facts():
+    from jobbot.config import Profile
+    from jobbot.dashboard.view import ready_answers
+
+    p = Profile.model_validate({"name": "Test Person", "total_experience_years": 1})
+    got = dict(ready_answers(p))
+    assert got["Full name"] == "Test Person" and got["First name"] == "Test"
+    assert "Email" not in got and "Willing to relocate" not in got  # not set: not shown

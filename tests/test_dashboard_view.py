@@ -169,3 +169,25 @@ def test_bulk_message():
     assert bulk_message("approved", result) == (
         "approved 1, refused 1: job #7 is now `rejected`; can't approve it"
     )
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://job-boards.greenhouse.io/acme/jobs/1", True),
+        ("https://job-boards.eu.greenhouse.io/groww/jobs/1", True),
+        ("https://jobs.lever.co/zeta/abc", True),
+        ("https://jobs.ashbyhq.com/sarvam/x", True),
+        ("https://remoteOK.com/remote-jobs/1", True),
+        ("https://in.indeed.com/viewjob?jk=1", True),
+        ("https://evil.com/greenhouse.io", False),
+        ("https://greenhouse.io.evil.com/x", False),
+        ("https://evil.com\.lever.co/x", False),
+        ("http://jobs.lever.co/zeta/abc", False),
+        ("https://user@jobs.lever.co/x", False),
+    ],
+)
+def test_safe_job_url(url, expected):
+    from jobbot.dashboard.view import safe_job_url
+
+    assert (safe_job_url(url) == url) is expected

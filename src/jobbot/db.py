@@ -154,6 +154,10 @@ REVIEW_TRANSITIONS: dict[str, tuple[frozenset[str], str]] = {
     "undo": (frozenset({"approved", "rejected"}), "pending_review"),  # T-4
     "mark_applied": (frozenset({"manual"}), "applied"),  # T-5
     "undo_applied": (frozenset({"applied"}), "manual"),  # T-5b (+ latest event check)
+    # Autopilot experiment (2026-12-06): the company-form filler.
+    "bot_filled": (frozenset({"approved"}), "approved"),  # form filled; waiting for Submit
+    "bot_applied": (frozenset({"approved"}), "applied"),  # confirmation page seen
+    "undo_bot_applied": (frozenset({"applied"}), "approved"),  # + latest event check
 }
 
 _ACTION_WORDS = {
@@ -163,6 +167,9 @@ _ACTION_WORDS = {
     "undo": "undo its review",
     "mark_applied": "mark it applied",
     "undo_applied": "undo its applied mark",
+    "bot_filled": "record a filled form",
+    "bot_applied": "mark it applied",
+    "undo_bot_applied": "undo the autopilot's applied mark",
 }
 
 
@@ -346,6 +353,21 @@ class JobStore:
                 job_id, current, f"job #{job_id} is now `{current}`; not marked failed"
             )
 
+    def close_unreviewed(self, job_id: int, status: str, why: str) -> bool:
+        """Give a just-stored 'new' job a final 'duplicate' or 'filtered_out' status (alert
+        jobs matched to a company posting, or not relevant). Only a 'new' job without a
+        description can change, so a decided or reviewed job is never touched (BR-12).
+        Returns True if the row changed."""
+        if status not in ("duplicate", "filtered_out"):
+            raise ValueError(f"close_unreviewed: status must be duplicate/filtered_out: {status}")
+        cur = self.conn.execute(
+            "UPDATE jobs SET status = ?, error = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'new' AND description IS NULL",
+            (status, why[:1000], _now(), job_id),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
     def reset_failed(self) -> int:
         """Put failed jobs back to 'new' so `jobbot decide` retries them."""
         cur = self.conn.execute(
@@ -489,6 +511,67 @@ class JobStore:
 
         return self._review(job_id, "undo_applied", plan)
 
+    def record_filled(self, job_id: int, note: str) -> sqlite3.Row:
+        """approved -> approved: the autopilot filled the form (note = what it filled/left)."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            return {"review_note": note[:REVIEW_NOTE_MAX_CHARS]}, effective_resume(row)
+
+        return self._review(job_id, "bot_filled", plan)
+
+    def record_applied(self, job_id: int, note: str | None = None) -> sqlite3.Row:
+        """approved -> applied: the confirmation page was seen after Submit."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            clean = None if note is None else note[:REVIEW_NOTE_MAX_CHARS]
+            return {"review_note": clean}, effective_resume(row)
+
+        return self._review(job_id, "bot_applied", plan)
+
+    def undo_bot_applied(self, job_id: int) -> sqlite3.Row:
+        """applied -> approved, only if the latest event is the autopilot's `bot_applied`
+        (for a wrong "applied": the job goes back to the approved list)."""
+
+        def plan(row: sqlite3.Row) -> tuple[dict[str, Any], str | None]:
+            if self._latest_action(job_id) != "bot_applied":
+                raise ReviewError(
+                    job_id, row["status"], f"job #{job_id} was not marked applied by the autopilot"
+                )
+            return {"review_note": None}, effective_resume(row)
+
+        return self._review(job_id, "undo_bot_applied", plan)
+
+    def actions_today(self, actions: Collection[str]) -> int:
+        """How many different jobs had events with these actions today (local date)."""
+        today = datetime.now().date().isoformat()
+        marks = ",".join("?" * len(actions))
+        row = self.conn.execute(
+            f"SELECT COUNT(DISTINCT job_id) FROM job_events WHERE action IN ({marks}) "
+            "AND created_at >= ?",
+            (*actions, today),
+        ).fetchone()
+        return int(row[0])
+
+    def approved_for(
+        self, platforms: Collection[str], limit: int, *, untried_only: bool = False
+    ) -> list[sqlite3.Row]:
+        """Approved jobs on these platforms, oldest approval first. ``untried_only`` leaves
+        out jobs the filler already tried (they wait for the user)."""
+        marks = ",".join("?" * len(platforms))
+        untried = (
+            " AND NOT EXISTS (SELECT 1 FROM job_events e WHERE e.job_id = jobs.id "
+            "AND e.action = 'bot_filled')"
+            if untried_only
+            else ""
+        )
+        return list(
+            self.conn.execute(
+                f"SELECT * FROM jobs WHERE status = 'approved' AND platform IN ({marks})"
+                f"{untried} ORDER BY reviewed_at, id LIMIT ?",
+                (*platforms, limit),
+            )
+        )
+
     def approve_many(
         self,
         job_ids: Sequence[int],
@@ -538,6 +621,18 @@ class JobStore:
         return self.conn.execute(
             "SELECT * FROM jobs WHERE platform = ? AND job_key = ?", (platform, job_key)
         ).fetchone()
+
+    def same_job_elsewhere(self, title: str, company: str) -> bool:
+        """True if a job with this title at this company is already stored (from any feed).
+        Case- and space-insensitive; empty titles never match."""
+        t, c = " ".join(title.lower().split()), " ".join(company.lower().split())
+        if not t or not c:
+            return False
+        row = self.conn.execute(
+            "SELECT 1 FROM jobs WHERE lower(trim(title)) = ? AND lower(trim(company)) = ? LIMIT 1",
+            (t, c),
+        ).fetchone()
+        return row is not None
 
     def needs_description(self, platform: str, job_key: str) -> bool:
         row = self.get_by_key(platform, job_key)

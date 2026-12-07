@@ -86,12 +86,115 @@ class DashboardSettings(BaseModel):
     list_limit: int = Field(default=200, ge=1)  # max rows shown per tab (no paging)
 
 
+class AutopilotSettings(BaseModel):
+    """Experiment (2026-12-06): job feeds + company-form filler. See features/autopilot."""
+
+    # Feeds that `jobbot auto fetch` reads. Company boards come from config/companies.yaml.
+    sources: list[str] = Field(
+        default_factory=lambda: [
+            "greenhouse",
+            "lever",
+            "ashby",
+            "smartrecruiters",
+            "keka",
+            "himalayas",
+            "remotive",
+            "remoteok",
+            "jobicy",
+            "weworkremotely",
+        ]
+    )
+    # A job is kept only if its title matches one of these (case-insensitive regex) ...
+    title_include: list[str] = Field(
+        default_factory=lambda: [
+            r"\bsoftware\b",
+            r"\bdeveloper\b",
+            r"\bsde\b",
+            r"\bengineer\b.*\b(backend|back-end|java|platform|cloud|devops|software|full.?stack)",
+            r"\b(backend|back-end|java|devops|cloud|site reliability|reliability|sre|full.?stack"
+            r"|platform|data|sdk|infrastructure|infra|qa|test|automation|forward deployed"
+            r"|python|golang|go)\b.*engineer",
+            r"\bjava\b",
+            r"\bdevops\b",
+            # interns / freshers only in tech roles ("Legal Intern" is not a fit)
+            r"\b(software|sde|developer|engineer\w*|backend|java|devops|cloud|tech\w*)\b.*"
+            r"\b(graduate|new grad|fresher|trainee|intern(ship)?)\b",
+            r"\b(graduate|new grad|fresher|trainee|intern(ship)?)\b.*"
+            r"\b(software|sde|developer|engineer\w*|backend|java|devops|cloud|tech\w*)\b",
+        ]
+    )
+    # ... and none of these.
+    title_exclude: list[str] = Field(
+        default_factory=lambda: [
+            r"\b(senior|sr\.?|staff|principal|lead|manager|head|director|architect|vp)\b",
+            r"\b(sales|account executive|recruiter|marketing|designer|android|ios)\b",
+            # levels above entry for ~1 year of experience (edit if you grow!)
+            r"\b(sde|swe|engineer|developer)\s*[-–]?\s*(ii|iii|iv|v|2|3|4|5)\b",
+            r"\b(expert|intermediate|engineering management)\b",
+            r"\b([3-9]|1\d)\s*[-–+]\s*\d*\s*(years|yrs)",  # "6-12 years" in the title
+            # not software development, even if called "developer"
+            r"\b(content|training|academic|instructional|business|wordpress|magento|shopify"
+            r"|salesforce|appian|servicenow|sap)\s+developer\b",
+            r"\b(talent|legal|recruit\w*|customer support|support|content|product manag\w*"
+            r"|hr|finance|accounting|operations|audit)\b.*\b(intern|trainee)\b",
+            # a country other than India in the title: "Intern 2027 (USA)"
+            r"\((usa|us|u\.s\.|uk|canada|emea|latam|europe|turkey|mexico|brazil)\b",
+        ]
+    )
+    # Location kept if it mentions one of these, or the job is remote and open to the country.
+    locations_include: list[str] = Field(
+        default_factory=lambda: [
+            "india",
+            "bengaluru",
+            "bangalore",
+            "hyderabad",
+            "pune",
+            "chennai",
+            "mumbai",
+            "gurugram",
+            "gurgaon",
+            "noida",
+            "delhi",
+            "kolkata",
+            "ahmedabad",
+            "kochi",
+            "jaipur",
+            "indore",
+            "coimbatore",
+            "thiruvananthapuram",
+            "trivandrum",
+            "chandigarh",
+        ]
+    )
+    remote_worldwide_ok: bool = True  # keep "Remote - anywhere/worldwide/APAC" jobs
+    request_delay_s: float = Field(default=1.0, ge=0.2)  # pause between feed requests (be polite)
+    max_new_per_run: int = Field(
+        default=300, ge=1
+    )  # cap on new jobs stored per `jobbot auto fetch`
+    # Jobs the LLM scores at or above this are approved without the dashboard. None = always
+    # review by hand in the dashboard.
+    auto_approve_min_score: int | None = Field(default=None, ge=0, le=100)
+    # The filler clicks Submit itself only when this is true (CLAUDE.md rule 1: default false).
+    auto_submit: bool = False
+    daily_apply_limit: int = Field(default=25, ge=0)  # forms filled per day by `jobbot auto apply`
+    # Attended mode: how long the filler waits for you to click Submit.
+    submit_wait_s: int = Field(default=600, ge=10)
+    # After the bot clicks Submit: how long to wait for the thank-you page.
+    confirm_wait_s: int = Field(default=60, ge=5)
+    profile_dir: Path = Path("browser_profile_ats")  # Chrome profile for company forms
+    # Job-alert emails (LinkedIn / Indeed / Naukri / Wellfound) read from your own Gmail.
+    alerts_query: str = "label:jobbot-alerts newer_than:14d"
+    alerts_max: int = Field(default=200, ge=1)
+    alerts_find_company_form: bool = True  # look for the same job on the company's ATS board
+
+
 class Settings(BaseModel):
     llm: LLMSettings = Field(default_factory=LLMSettings)
     matching: MatchingSettings = Field(default_factory=MatchingSettings)
     browser: BrowserSettings = Field(default_factory=BrowserSettings)
     scan: ScanSettings = Field(default_factory=ScanSettings)
     dashboard: DashboardSettings = Field(default_factory=DashboardSettings)
+    autopilot: AutopilotSettings = Field(default_factory=AutopilotSettings)
     resumes_dir: Path = RESUMES_DIR
     data_dir: Path = DATA_DIR
     config_dir: Path = CONFIG_DIR
@@ -167,6 +270,8 @@ def load_settings(path: Path | None = None) -> Settings:
             setattr(settings, field, PROJECT_ROOT / value)
     if not settings.browser.profile_dir.is_absolute():
         settings.browser.profile_dir = PROJECT_ROOT / settings.browser.profile_dir
+    if not settings.autopilot.profile_dir.is_absolute():
+        settings.autopilot.profile_dir = PROJECT_ROOT / settings.autopilot.profile_dir
     chrome_path = settings.browser.chrome_path
     if chrome_path is not None and not chrome_path.is_absolute():
         settings.browser.chrome_path = PROJECT_ROOT / chrome_path

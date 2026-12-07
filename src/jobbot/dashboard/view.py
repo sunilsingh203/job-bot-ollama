@@ -46,8 +46,40 @@ STATUS_ORDER = (
 _NO_TRACK = (None, "", "none")
 
 
+# Job sites whose links the dashboard may show (autopilot experiment adds the public feeds).
+JOB_HOSTS = (
+    INDEED_HOST,
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "smartrecruiters.com",
+    "keka.com",
+    "himalayas.app",
+    "remotive.com",
+    "remoteok.com",
+    "jobicy.com",
+    "weworkremotely.com",
+    "linkedin.com",
+    "naukri.com",
+    "wellfound.com",
+    "glassdoor.co.in",
+    "glassdoor.com",
+    "instahyre.com",
+    "foundit.in",
+)
+
+
 def safe_indeed_url(url: str | None) -> str | None:
     """The URL if it is an ``https://`` link to indeed.com or a subdomain, else None."""
+    return _safe_url(url, (INDEED_HOST,))
+
+
+def safe_job_url(url: str | None) -> str | None:
+    """The URL if it is an ``https://`` link to a known job site (`JOB_HOSTS`), else None."""
+    return _safe_url(url, JOB_HOSTS)
+
+
+def _safe_url(url: str | None, hosts: tuple[str, ...]) -> str | None:
     if not url:
         return None
     url = url.strip()
@@ -62,7 +94,7 @@ def safe_indeed_url(url: str | None) -> str | None:
         return None
     if not _PLAIN_NETLOC.fullmatch(parts.netloc.lower()):  # also refuses user:pw@
         return None
-    if host != INDEED_HOST and not host.endswith("." + INDEED_HOST):
+    if not any(host == h or host.endswith("." + h) for h in hosts):
         return None
     return url
 
@@ -126,7 +158,7 @@ def job_card(row: sqlite3.Row, library: ResumeLibrary | None) -> JobCard:
         bot_resume_id=row["resume_id"],
         role_track=role_track,
         description=row["description"] or "",
-        link=safe_indeed_url(row["url"]),
+        link=safe_job_url(row["url"]),
         raw_url=row["url"],
         warnings=warnings,
     )
@@ -170,3 +202,38 @@ def bulk_message(verb: str, result: BulkResult) -> str:
     if result.refused:
         message += ": " + "; ".join(result.refused.values())
     return message
+
+
+# Apply assist: the profile answers shown with copy buttons in the Manual tab.
+ANSWER_KEYS = (
+    ("Full name", "name"),
+    ("First name", "first_name"),
+    ("Last name", "last_name"),
+    ("Email", "email"),
+    ("Phone", "phone"),
+    ("Current location", "current_location"),
+    ("LinkedIn", "linkedin_url"),
+    ("GitHub", "github_url"),
+    ("Portfolio", "portfolio_url"),
+    ("Current company", "current_company"),
+    ("Current title", "current_title"),
+    ("Total experience (years)", "experience"),
+    ("Notice period", "notice_period"),
+    ("Current CTC", "current_ctc"),
+    ("Expected CTC", "expected_ctc"),
+    ("Highest degree", "highest_degree"),
+    ("Graduation year", "graduation_year"),
+    ("Authorised to work in India", "authorized_india"),
+    ("Willing to relocate", "relocate"),
+)
+
+
+def ready_answers(profile) -> list[tuple[str, str]]:
+    """(label, answer) for every profile field that has a value, then custom answers.
+    Only facts from profile.yaml; empty ones are left out (never guessed)."""
+    from jobbot.autopilot.filler import ProfileAnswers  # lazy: keeps view.py import light
+
+    answers = ProfileAnswers(profile)
+    out = [(label, v) for label, key in ANSWER_KEYS if (v := answers.value(key))]
+    out += [(f"Q: {p.pattern}", a) for p, a in answers.custom]
+    return out

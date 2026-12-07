@@ -1,0 +1,348 @@
+<title>Jobbot User Manual</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a reference manual someone keeps open while using the tool
+   IDEA a printed quick-start card: a route of six stations, each stamped "bot" or "you"
+   PICTURE the daily route band: six stations, who acts at each, where your clicks happen
+   COLOUR white ground, ink #10223a, sky #4fb3e8 field, orange #ff7a1a for "you act here"; night #0b1726
+   TYPE Outfit 600 display + Inter text
+   LAYOUT sky band with title + route; then setup, daily use, Excel, settings, troubleshooting in one column with side tables */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e8eef6);--mute:light-dark(#4a5b70,#9fb0c4);--sky:light-dark(#4fb3e8,#1f6f9c);--skyt:light-dark(#e8f5fd,#11283d);--you:#ff7a1a;--line:light-dark(#d5e1ec,#22384f);--code:light-dark(#f1f6fa,#10263a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;margin:0;overflow-x:clip}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(34px,5vw,52px);font-weight:700}
+h2{font-size:clamp(24px,3vw,32px);font-weight:600;margin-bottom:14px}
+h3{font-size:19px;font-weight:600;margin:22px 0 8px}
+p{margin:0 0 12px;max-width:72ch}
+a{color:inherit}
+code,kbd{font:14px/1.4 ui-monospace,Consolas,monospace;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow-x:auto;font:14px/1.5 ui-monospace,Consolas,monospace;margin:8px 0 16px}
+pre code{background:none;padding:0}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1180px;margin:0 auto}
+.hero{background:var(--sky);color:#06192b;margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + 3rem)}
+:root[data-theme=dark] .hero{color:#eaf6ff}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .hero{color:#eaf6ff}}
+.hero p.lead{font-size:18px;max-width:62ch;margin-top:14px}
+.route{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-top:30px;counter-reset:st}
+.st{background:var(--bg);color:var(--ink);border-radius:10px;padding:14px 14px 16px;position:relative;border-top:6px solid var(--line)}
+.st.you{border-top-color:var(--you)}.st.bot{border-top-color:#10223a}
+:root[data-theme=dark] .st.bot{border-top-color:#e8eef6}
+.st b{font-family:Outfit,sans-serif;font-size:18px;display:block;margin-bottom:4px}
+.st small{display:block;color:var(--mute);font-size:13px;line-height:1.4}
+.who{display:inline-block;font-size:12px;font-weight:600;border-radius:99px;padding:1px 9px;margin-bottom:8px;background:var(--skyt)}
+.st.you .who{background:var(--you);color:#fff}
+.st code{font-size:12px}
+.legend{margin-top:14px;font-size:14px}
+.legend span{display:inline-block;width:12px;height:12px;border-radius:2px;margin:0 6px -1px 0}
+@media(max-width:960px){.route{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:560px){.route{grid-template-columns:minmax(0,1fr)}}
+.toc{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:15px;border-bottom:1px solid var(--line);padding-bottom:14px}
+.two{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:36px;align-items:start}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+.steps{counter-reset:n;list-style:none;padding:0;margin:0}
+.steps>li{counter-increment:n;position:relative;padding:0 0 18px 46px}
+.steps>li::before{content:counter(n);position:absolute;left:0;top:0;width:32px;height:32px;border-radius:50%;background:var(--ink);color:var(--bg);font:600 16px/32px Outfit,sans-serif;text-align:center}
+.steps>li b{display:block;font-size:17px;margin-bottom:2px}
+.scroll{overflow-x:auto;margin:6px 0 18px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;background:var(--skyt)}
+td code{font-size:13px}
+.mode{border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+.mode h3{margin-top:0}
+.mode.you{border-left:6px solid var(--you)}.mode.bot{border-left:6px solid var(--sky)}
+.note{border-left:4px solid var(--you);padding:8px 14px;background:var(--skyt);border-radius:0 8px 8px 0;margin:10px 0 16px;max-width:80ch}
+.nope li{margin-bottom:6px}
+.sheet{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:8px}
+.tab{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.tab div{background:var(--sky);color:#06192b;font-weight:600;padding:6px 10px;font-size:14px}
+.tab p{padding:10px;margin:0;font-size:14px}
+@media(max-width:760px){.sheet{grid-template-columns:minmax(0,1fr)}}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.stack td::before{content:attr(data-l);font-weight:600;flex:none}}
+</style>
+
+<section class="band hero">
+ <div class="wrap">
+  <h1>Jobbot User Manual</h1>
+  <p class="lead">Jobbot finds junior software, Java and DevOps jobs in India and remote, lets your local AI pick the right resume, fills company application forms and logs every application in Excel. It never logs into LinkedIn, Indeed or Naukri, and it never sends anything you didn't allow.</p>
+  <div class="route" aria-label="The daily route: six steps, who acts at each">
+   <div class="st bot"><span class="who">Bot</span><b>1 Find</b><small>Reads 10 public job feeds and your LinkedIn / Indeed / Naukri alert emails. No login to any site.</small><small><code>auto fetch</code> · <code>auto alerts</code></small></div>
+   <div class="st bot"><span class="who">Bot · local AI</span><b>2 Decide</b><small>Rules, then your local model: apply or skip, and which resume.</small><small><code>decide</code></small></div>
+   <div class="st you"><span class="who">You, or a score rule</span><b>3 Approve</b><small>Approve in the dashboard, or let jobs above a score pass.</small><small><code>dashboard</code></small></div>
+   <div class="st bot"><span class="who">Bot</span><b>4 Fill</b><small>Opens the company form, uploads the resume, fills what your profile answers.</small><small><code>auto apply</code></small></div>
+   <div class="st you"><span class="who">You, or --submit</span><b>5 Submit</b><small>You click Submit, or the bot does when every required answer is known.</small></div>
+   <div class="st bot"><span class="who">Bot</span><b>6 Log</b><small>Sees the thank-you page, marks the job applied, updates Excel.</small><small><code>applications.xlsx</code></small></div>
+  </div>
+  <p class="legend"><span style="background:var(--you)"></span>orange = a step where you act (or allow the bot to act for you)</p>
+ </div>
+</section>
+
+<section class="band">
+ <div class="wrap">
+  <nav class="toc" aria-label="Contents">
+   <a href="#setup">One-time setup</a><a href="#daily">Daily use</a><a href="#profile">Your profile</a><a href="#review">Reviewing jobs</a><a href="#excel">The Excel log</a><a href="#settings">Settings</a><a href="#alerts">Alert emails</a><a href="#trouble">Troubleshooting</a><a href="#never">What it never does</a>
+  </nav>
+ </div>
+</section>
+
+<section class="band" id="setup" style="padding-top:0">
+ <div class="wrap two">
+  <div>
+   <h2>Set it up once, in about 20 minutes</h2>
+   <ol class="steps">
+    <li><b>Install the tool</b>Open PowerShell in the project folder and create the Python environment:
+<pre><code>uv venv .venv --python 3.13
+uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
+.venv\Scripts\Activate.ps1</code></pre></li>
+    <li><b>Start the local AI</b>Install Ollama and keep it running. The default model is <code>gpt-oss:20b</code>. It needs a bigger Windows page file to load; until then use a smaller model with <code>jobbot --model llama3.2 ...</code>.</li>
+    <li><b>Add your resumes</b>Put the PDFs in <code>resumes/</code> and describe them in <code>resumes/resumes.yaml</code> (copy <code>resumes.example.yaml</code>). Then build the AI summaries once:
+<pre><code>jobbot resumes index</code></pre></li>
+    <li><b>Write your profile</b>Copy <code>profile.example.yaml</code> to <code>profile.yaml</code> and fill it in. Every form answer comes from this file, so the more you fill, the more forms finish on their own. See <a href="#profile">Your profile</a>.</li>
+    <li><b>Pick the companies to watch</b>Jobbot checks the companies in <code>config/company_candidates.txt</code> and keeps the ones with open jobs in India or remote:
+<pre><code>jobbot auto discover</code></pre>Add any company you like to the candidates file (the last part of its careers URL, such as <code>jobs.lever.co/<b>zeta</b></code>) and run it again.</li>
+    <li><b>Connect your job-alert emails (recommended)</b>This brings LinkedIn, Indeed and Naukri jobs in without touching those sites. Turn on job alerts there, add a Gmail filter that labels them <code>jobbot-alerts</code>, create a Google "Desktop app" login (steps in <a href="#alerts">Alert emails</a>), then:
+<pre><code>jobbot auto alerts --connect</code></pre></li>
+    <li><b>Try one batch while watching</b>
+<pre><code>jobbot auto fetch --decide
+jobbot dashboard
+jobbot auto apply --limit 3</code></pre>Check that the filled forms look right before you go unattended.</li>
+   </ol>
+  </div>
+  <div>
+   <h3 style="margin-top:6px">Where things live</h3>
+   <div class="scroll"><table>
+    <thead><tr><th>File or folder</th><th>What it holds</th></tr></thead>
+    <tbody>
+     <tr><td><code>profile.yaml</code></td><td>Your facts and form answers (private)</td></tr>
+     <tr><td><code>resumes/</code></td><td>Resume PDFs + <code>resumes.yaml</code> (private)</td></tr>
+     <tr><td><code>config/settings.yaml</code></td><td>Your overrides of the defaults (optional, private)</td></tr>
+     <tr><td><code>config/companies.yaml</code></td><td>Company job boards to read</td></tr>
+     <tr><td><code>data/jobs.db</code></td><td>Every job, decision and action (private)</td></tr>
+     <tr><td><code>data/applications.xlsx</code></td><td>Your application log (private)</td></tr>
+     <tr><td><code>browser_profile_ats/</code></td><td>The Chrome profile used for company forms</td></tr>
+    </tbody></table></div>
+   <div class="note">Everything marked private is ignored by git and never leaves your computer, except your answers and resume on the forms you apply to.</div>
+   <h3>Job sources</h3>
+   <p>Company boards: Greenhouse, Lever, Ashby, SmartRecruiters, Keka (about 70 companies such as Groww, Paytm, CRED, Meesho, Zeta, Sarvam, Teachmint, Stripe, MongoDB).</p>
+   <p>Remote boards: Himalayas, We Work Remotely, Remotive, RemoteOK, Jobicy.</p>
+   <p>Only junior software, Java, DevOps, platform and data engineering titles in India, or remote jobs open to India, are kept.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="daily" style="background:var(--skyt)">
+ <div class="wrap">
+  <h2>Daily use: watch it, or leave it running</h2>
+  <div class="two">
+   <div class="mode you">
+    <h3>Attended: you click Submit</h3>
+<pre><code>jobbot auto fetch --decide     # new jobs + AI decisions
+jobbot dashboard               # approve or reject
+jobbot auto apply              # fill each approved form</code></pre>
+    <p>For each approved job a Chrome window opens with the form filled. Check it, answer anything listed as <i>needs you</i>, and click Submit. Jobbot sees the thank-you page, marks the job applied and moves to the next one. Close the tab to skip a job.</p>
+   </div>
+   <div class="mode bot">
+    <h3>Unattended: go to office</h3>
+<pre><code>jobbot auto loop --min-score 80 --submit</code></pre>
+    <p>Every 2 hours (<code>--every 120</code>): fetch, read alert emails (once Gmail is connected), decide, approve jobs scored 80 or more, fill the forms, and click Submit only when every required field was answered from your profile. Forms with a CAPTCHA or an unknown question are skipped and listed in Excel under <i>Needs you</i>. It stops at 25 forms a day.</p>
+    <p>Before you leave: plug in the charger and stop Windows from sleeping with <code>powercfg /change standby-timeout-ac 0</code>. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop it.</p>
+   </div>
+  </div>
+  <div class="note">Be honest with yourself about the numbers: most real forms ask company-specific questions ("What excites you about us?", "Years of experience with Kubernetes?"). Jobbot never invents those answers, so many jobs end up in <i>Needs you</i>. Finish them with <code>jobbot auto apply</code> in the evening.</div>
+  <h3>All commands</h3>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+   <tbody>
+    <tr><td data-l="Command"><code>jobbot auto discover</code></td><td data-l="Does">Find companies' job boards and add them to companies.yaml</td></tr>
+    <tr><td data-l="Command"><code>jobbot auto fetch [--decide]</code></td><td data-l="Does">Read all feeds; optionally run the AI right after</td></tr>
+    <tr><td data-l="Command"><code>jobbot auto alerts [--connect] [--eml-dir DIR] [--decide]</code></td><td data-l="Does">Read your LinkedIn / Indeed / Naukri / Wellfound alert emails</td></tr>
+    <tr><td data-l="Command"><code>jobbot decide [--limit N]</code></td><td data-l="Does">Run the AI on every new job</td></tr>
+    <tr><td data-l="Command"><code>jobbot dashboard</code></td><td data-l="Does">Review page on http://127.0.0.1:8501</td></tr>
+    <tr><td data-l="Command"><code>jobbot auto apply [--limit N] [--submit]</code></td><td data-l="Does">Fill approved company forms in Chrome</td></tr>
+    <tr><td data-l="Command"><code>jobbot auto loop --min-score N [--submit] [--every M]</code></td><td data-l="Does">The unattended cycle</td></tr>
+    <tr><td data-l="Command"><code>jobbot auto export</code></td><td data-l="Does">Rebuild data/applications.xlsx now</td></tr>
+    <tr><td data-l="Command"><code>jobbot auto undo ID</code></td><td data-l="Does">Undo an "applied" the bot recorded</td></tr>
+    <tr><td data-l="Command"><code>jobbot jobs [--status S]</code> / <code>jobbot show ID</code></td><td data-l="Does">List jobs / show one job in full</td></tr>
+   </tbody></table></div>
+ </div>
+</section>
+
+<section class="band" id="profile">
+ <div class="wrap two">
+  <div>
+   <h2>Your profile decides how far the bot gets</h2>
+   <p>The filler answers a question only when <code>profile.yaml</code> holds the answer. Missing keys mean empty fields, never guesses.</p>
+<pre><code>name: Your Name
+email: you@example.com
+phone: "+91 90000 00000"
+total_experience_years: 1.0
+current_location: Pune, India
+notice_period_days: 30
+expected_ctc_lpa: 8
+open_to_relocate: true
+linkedin_url: https://www.linkedin.com/in/you
+github_url: https://github.com/you
+current_company: Example Pvt Ltd
+highest_degree: B.Tech
+graduation_year: 2025
+authorized_to_work_in_india: true
+custom_answers:
+  - match: "relative|family member.*work"
+    answer: "No"
+  - match: "previously (been )?(employed|worked)"
+    answer: "No"</code></pre>
+  </div>
+  <div>
+   <h3 style="margin-top:6px">How questions are matched</h3>
+   <div class="scroll"><table>
+    <thead><tr><th>Question on the form</th><th>Answer comes from</th></tr></thead>
+    <tbody>
+     <tr><td>First / Last / Full (legal) name</td><td><code>name</code> (or first_name, last_name)</td></tr>
+     <tr><td>Email, Phone</td><td><code>email</code>, <code>phone</code></td></tr>
+     <tr><td>LinkedIn, GitHub, Portfolio</td><td><code>linkedin_url</code>, <code>github_url</code>, <code>portfolio_url</code></td></tr>
+     <tr><td>Notice period</td><td><code>notice_period_days</code> → "30 days"</td></tr>
+     <tr><td>Current / expected CTC</td><td><code>current_ctc_lpa</code>, <code>expected_ctc_lpa</code> → "8 LPA"</td></tr>
+     <tr><td>Total years of experience</td><td><code>total_experience_years</code></td></tr>
+     <tr><td>Willing to relocate / remote</td><td><code>open_to_relocate</code>, <code>open_to_remote</code> (only if you set them)</td></tr>
+     <tr><td>Authorised to work in India</td><td><code>authorized_to_work_in_india</code></td></tr>
+     <tr><td>Location (City), Country</td><td><code>current_location</code>, <code>country</code></td></tr>
+     <tr><td>Anything else</td><td>your <code>custom_answers</code> (regex on the question), first match wins</td></tr>
+    </tbody></table></div>
+   <p>Never answered by the bot: per-skill experience, office or hybrid preference, US visa questions, "how did you hear about us", emergency contacts, gender, essays and consent boxes.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="review" style="background:var(--skyt)">
+ <div class="wrap two">
+  <div>
+   <h2>Reviewing jobs in the dashboard</h2>
+   <p><code>jobbot dashboard</code> opens a local page with four tabs: <b>Review</b> (the AI said apply and the job has a fillable form), <b>Manual</b> (LinkedIn / Indeed / Naukri and remote-board jobs you apply to on their own site; it shows the resume file to upload and your profile answers with copy buttons, then press <i>Mark as applied</i>), <b>History</b> and <b>Skipped / filtered / failed</b>.</p>
+   <p>For each job you can approve, reject, change the resume or undo, and open the job page. Every action is checked and logged, so nothing is lost.</p>
+  </div>
+  <div>
+   <h3 style="margin-top:6px">What the statuses mean</h3>
+   <div class="scroll"><table>
+    <tbody>
+     <tr><td><code>new</code></td><td>Stored, waiting for the AI</td></tr>
+     <tr><td><code>filtered_out</code> / <code>skipped</code></td><td>Rules or AI said no</td></tr>
+     <tr><td><code>pending_review</code></td><td>AI says apply; waiting for you</td></tr>
+     <tr><td><code>manual</code></td><td>AI says apply; apply on the job's own site</td></tr>
+     <tr><td><code>approved</code></td><td>Ready for the form filler</td></tr>
+     <tr><td><code>applied</code></td><td>Confirmation seen, or you marked it</td></tr>
+     <tr><td><code>rejected</code>, <code>duplicate</code>, <code>failed</code></td><td>Not applied</td></tr>
+    </tbody></table></div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="excel">
+ <div class="wrap">
+  <h2>The Excel log keeps itself up to date</h2>
+  <p><code>data/applications.xlsx</code> is rebuilt after every <code>auto apply</code>, every loop cycle, or when you run <code>jobbot auto export</code>.</p>
+  <div class="sheet">
+   <div class="tab"><div>Applied</div><p>Date, company, title, location, source, resume, score, who submitted (Autopilot, You, Marked by hand) and a link. Filter on any column.</p></div>
+   <div class="tab"><div>Needs you</div><p>Jobs the bot filled but couldn't send, with the reason: missing answers, CAPTCHA, or "Submit clicked, NO confirmation seen – check your email first".</p></div>
+   <div class="tab"><div>Summary</div><p>Jobs per status and applications per day.</p></div>
+  </div>
+  <p style="margin-top:14px">If the file is open in Excel when the bot writes, Windows locks it; the bot writes a dated copy next to it and the main file updates next time.</p>
+ </div>
+</section>
+
+<section class="band" id="settings" style="background:var(--skyt)">
+ <div class="wrap">
+  <h2>Settings you may want to change</h2>
+  <p>Put overrides in <code>config/settings.yaml</code> under <code>autopilot:</code>. The defaults are shown.</p>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+   <tbody>
+    <tr><td data-l="Key"><code>auto_submit</code></td><td data-l="Default">false</td><td data-l="Meaning">Let the bot click Submit (same as <code>--submit</code>)</td></tr>
+    <tr><td data-l="Key"><code>auto_approve_min_score</code></td><td data-l="Default">none</td><td data-l="Meaning">Approve AI scores at or above this without the dashboard</td></tr>
+    <tr><td data-l="Key"><code>daily_apply_limit</code></td><td data-l="Default">25</td><td data-l="Meaning">Forms filled per day</td></tr>
+    <tr><td data-l="Key"><code>submit_wait_s</code></td><td data-l="Default">600</td><td data-l="Meaning">How long attended mode waits for your click</td></tr>
+    <tr><td data-l="Key"><code>confirm_wait_s</code></td><td data-l="Default">60</td><td data-l="Meaning">How long to wait for the thank-you page after the bot clicks</td></tr>
+    <tr><td data-l="Key"><code>max_new_per_run</code></td><td data-l="Default">300</td><td data-l="Meaning">New jobs stored per fetch</td></tr>
+    <tr><td data-l="Key"><code>title_include</code> / <code>title_exclude</code></td><td data-l="Default">junior tech roles</td><td data-l="Meaning">Regex lists for job titles; widen them as you gain experience</td></tr>
+    <tr><td data-l="Key"><code>locations_include</code></td><td data-l="Default">Indian cities</td><td data-l="Meaning">Places that count as "in India"</td></tr>
+    <tr><td data-l="Key"><code>remote_worldwide_ok</code></td><td data-l="Default">true</td><td data-l="Meaning">Keep remote jobs open worldwide or to APAC</td></tr>
+   </tbody></table></div>
+ </div>
+</section>
+
+<section class="band" id="alerts">
+ <div class="wrap two">
+  <div>
+   <h2>LinkedIn, Indeed and Naukri: through your alert emails</h2>
+   <p>Those sites ban bots, so jobbot never logs in or visits them. It reads the job-alert emails they already send you (read-only, only the <code>jobbot-alerts</code> label) and does two things with each job:</p>
+   <ul class="nope">
+    <li><b>Same job on the company's own form?</b> Jobbot checks the company's Greenhouse, Lever or Ashby board. If the job is there, it stores that posting, and the autopilot can apply to it like any other.</li>
+    <li><b>Otherwise</b> the job goes to the dashboard's <i>Manual</i> tab with the resume file and copy-ready answers. Open it, click Easy Apply yourself, paste, done, then press <i>Mark as applied</i>.</li>
+   </ul>
+   <p>Prefer not to connect Gmail? Save alert emails as <code>.eml</code> files and run <code>jobbot auto alerts --eml-dir D:\alerts</code>.</p>
+   <p>The old <code>jobbot scan</code> command reads Indeed in a browser; Indeed's terms (2026-09-29) forbid that, so it stays your own risk.</p>
+  </div>
+  <div>
+   <h3 style="margin-top:6px">Connect Gmail once (about 5 minutes)</h3>
+   <ol class="steps">
+    <li><b>Google Cloud project</b>In Google Cloud Console create a project; under Google Auth Platform → Audience choose <b>Personal</b> if offered (no 7-day logouts). Otherwise External, with yourself as test user.</li>
+    <li><b>Turn on the Gmail API</b>and create an OAuth client of type <b>Desktop app</b>. Download its JSON as <code>data/gmail_client_secret.json</code>.</li>
+    <li><b>Gmail filter</b>From <code>jobalerts-noreply@linkedin.com</code>, <code>donotreply@jobalert.indeed.com</code>, <code>naukrialerts@naukri.com</code> → apply label <code>jobbot-alerts</code>.</li>
+    <li><b>Allow access</b><code>jobbot auto alerts --connect</code> opens your browser; approve read-only access.</li>
+   </ol>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="trouble" style="background:var(--skyt)">
+ <div class="wrap">
+  <h2>Troubleshooting</h2>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>You see</th><th>What to do</th></tr></thead>
+   <tbody>
+    <tr><td data-l="You see">"out-of-memory … CUDA_Host buffer" or LLM unavailable</td><td data-l="Do">Enlarge the Windows page file (admin, reboot) or run with <code>--model llama3.2</code>. Jobs stay <code>new</code> and are decided later.</td></tr>
+    <tr><td data-l="You see">Daily limit reached</td><td data-l="Do">The cap of 25 forms is used; it resets tomorrow.</td></tr>
+    <tr><td data-l="You see">"Submit clicked, NO confirmation seen"</td><td data-l="Do">Check your email for a confirmation before applying again. If it did go through, mark it in the dashboard.</td></tr>
+    <tr><td data-l="You see">A job marked applied that wasn't</td><td data-l="Do"><code>jobbot auto undo ID</code> (the Job # is in Excel).</td></tr>
+    <tr><td data-l="You see">CAPTCHA on a form</td><td data-l="Do">The bot never solves them. Run <code>jobbot auto apply</code> and solve it yourself.</td></tr>
+    <tr><td data-l="You see">"Could not start Chrome … another jobbot window"</td><td data-l="Do">Close the other jobbot Chrome window first.</td></tr>
+    <tr><td data-l="You see">A feed "skipped" during fetch</td><td data-l="Do">That site was down or changed; the others still ran. It retries next time.</td></tr>
+    <tr><td data-l="You see">"Gmail login expired"</td><td data-l="Do">Run <code>jobbot auto alerts --connect</code> again. With the Personal audience it stops expiring.</td></tr>
+    <tr><td data-l="You see">"could not read the jobs in …"</td><td data-l="Do">That site changed its email layout. Save the email as .eml (remove personal details) and ask for the parser to be updated.</td></tr>
+    <tr><td data-l="You see">The loop stopped overnight</td><td data-l="Do">The laptop slept. Set <code>powercfg /change standby-timeout-ac 0</code> and keep it plugged in.</td></tr>
+    <tr><td data-l="You see">Too many wrong jobs</td><td data-l="Do">Raise <code>--min-score</code> to 85 and review in the dashboard for a week; tune <code>title_exclude</code>.</td></tr>
+   </tbody></table></div>
+ </div>
+</section>
+
+<section class="band" id="never">
+ <div class="wrap two">
+  <div>
+   <h2>What jobbot never does</h2>
+   <ul class="nope">
+    <li>Log into LinkedIn, Indeed, Wellfound, Naukri or any job site, or store a password</li>
+    <li>Solve CAPTCHAs, use stealth browsers, proxies or anything that hides it from bot checks</li>
+    <li>Click Submit unless you turned on <code>--submit</code>, and then only on complete forms</li>
+    <li>Invent an answer: no profile answer means an empty field and a "needs you" note</li>
+    <li>Tick consent or terms boxes for you</li>
+    <li>Send your data anywhere except the forms you apply to; the AI runs on your own PC</li>
+   </ul>
+  </div>
+  <div>
+   <h3 style="margin-top:6px">Good habits</h3>
+   <ul class="nope">
+    <li>Watch one attended batch after every change to <code>profile.yaml</code></li>
+    <li>Keep the daily limit near 25: many thoughtful applications beat hundreds of spam ones</li>
+    <li>Read the <i>Needs you</i> sheet every evening; add frequent questions to <code>custom_answers</code></li>
+    <li>Your resume reaches Lever and Ashby as soon as it is uploaded, before Submit</li>
+   </ul>
+  </div>
+ </div>
+</section>
+
+<footer class="band" style="padding-top:0"><div class="wrap">Jobbot user manual · autopilot experiment, branch <code>experiment/autopilot</code> · 2026-12-06</div></footer>

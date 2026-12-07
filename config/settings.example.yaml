@@ -36,3 +36,19 @@ scan:
 dashboard:
   port: 8501                  # `jobbot dashboard` serves on http://127.0.0.1:<port> (local only)
   list_limit: 200             # max rows shown per dashboard tab
+
+autopilot:                    # experiment: `jobbot auto ...` (public job feeds + company forms)
+  sources: [greenhouse, lever, ashby, smartrecruiters, keka, himalayas, remotive, remoteok, jobicy, weworkremotely]
+  # title_include / title_exclude / locations_include: regex/word lists (see config.py defaults)
+  remote_worldwide_ok: true   # keep remote jobs open worldwide / APAC / India
+  request_delay_s: 1.0        # pause between feed requests
+  max_new_per_run: 300
+  auto_approve_min_score: null  # e.g. 75: approve LLM-scored jobs >= 75 without the dashboard
+  auto_submit: false          # true: the filler clicks Submit when every required field is filled
+  daily_apply_limit: 25       # forms filled per day
+  submit_wait_s: 600          # attended mode: how long to wait for you to click Submit
+  confirm_wait_s: 60          # after the bot clicks Submit: wait for the thank-you page
+  alerts_query: "label:jobbot-alerts newer_than:14d"   # Gmail search for your job-alert emails
+  alerts_max: 200             # emails read per run
+  alerts_find_company_form: true   # look for the same job on the company's Greenhouse/Lever/Ashby board
+  profile_dir: browser_profile_ats   # separate Chrome profile for company forms (no logins)

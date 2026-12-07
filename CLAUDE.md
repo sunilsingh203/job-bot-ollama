@@ -2,7 +2,7 @@
 
 A personal tool that finds jobs on Indeed, uses a **local LLM** to read each job description and either **pick the best-matching resume** from a resume library or **skip** the job, then pre-fills the application. **A human approves every application before submit.**
 
-> Status: **Step 1 (matcher), Step 2 (Indeed scanner + SQLite job store + `decide` over the DB) and Step 3 (review dashboard) are built.** Step 4 (form filler) is *(planned)*. Update this file as pieces get built.
+> Status: **Step 1 (matcher), Step 2 (Indeed scanner + SQLite job store + `decide` over the DB) and Step 3 (review dashboard) are built.** The **autopilot experiment** (`jobbot auto ...`: public job feeds, job-alert emails, Greenhouse/Lever/Ashby form filler, unattended loop, Excel log) is built; see "Experiment: autopilot" below and `documentation/development/features/autopilot/` (README, `user-manual.html`, `developer-guide.html`). The Indeed Easily-apply form filler (step 4) is *(planned)* and not allowed by Indeed's terms (2026-09-29). Update this file as pieces get built.
 
 ---
 
@@ -16,6 +16,18 @@ A personal tool that finds jobs on Indeed, uses a **local LLM** to read each job
    - Never try to bypass CAPTCHAs or Cloudflare challenges. Pause and ask the user to solve them.
 4. **Personal data is gitignored:** `resumes/`, `profile.yaml`, `data/` (SQLite, logs, screenshots) and `browser_profile/`. Commit only `*.example.yaml` templates.
 5. **Never invent facts on a form.** Answers come from `profile.yaml`. If the LLM writes an answer to an unknown question, mark it as **LLM-generated** so the user checks it at the Submit step.
+
+### Experiment: autopilot (developer's chat instruction, 2026-12-06)
+
+The developer declared `src/jobbot/autopilot/` and the `jobbot auto ...` commands an **experiment with full approval**: Claude may build, change and commit there **without** a branch-per-change, README, spec, plan or `plan-approval.md` (the Lane A/B gates below don't apply to it). Work happens on branch `experiment/autopilot`.
+
+Still in force inside the experiment:
+- Everything local. Only official/public job feeds (Greenhouse, Lever, Ashby, SmartRecruiters, Himalayas, Remotive, RemoteOK, Jobicy, We Work Remotely); no logins to job sites, no stored passwords.
+- No CAPTCHA solving, no stealth/undetected browsers, proxies or fingerprint tricks. A CAPTCHA means: skip and leave the job for the user.
+- No bots that log into LinkedIn, Wellfound, Naukri or Indeed (their terms ban automation; research 2026-12-06). Jobs from those sites come in only through the user's own job-alert emails (`jobbot auto alerts`: Gmail API, read-only, one label; tracking links are never followed). A job also posted on the company's Greenhouse/Lever/Ashby board is applied to there.
+- Rule 1 is met by a flag: the filler clicks Submit only with `autopilot.auto_submit: true` (default false) or `--submit`, and only when every required field has a profile answer.
+- Rule 5 stays: answers come only from `profile.yaml` (`custom_answers` included); unknown questions are left empty.
+- Daily cap `autopilot.daily_apply_limit` (default 25).
 
 ---
 
@@ -230,6 +242,18 @@ jobbot dashboard [--port N]            # local review page on http://127.0.0.1:8
 jobbot --model llama3.2 eval           # same, with another Ollama model
 pytest                                 # unit tests (no LLM)
 ruff check src tests; ruff format src tests
+```
+
+Autopilot (experiment, see above):
+
+```powershell
+jobbot auto discover [-c slug]         # find companies' Greenhouse/Lever/Ashby boards -> config/companies.yaml
+jobbot auto fetch [-s source] [--decide]   # read all public job feeds -> data/jobs.db
+jobbot auto apply [--limit N] [--submit]   # fill approved company forms; you (or --submit) click Submit
+jobbot auto loop --min-score 75 [--submit] [--every 120]   # unattended: fetch, decide, approve, fill, repeat
+jobbot auto export                     # data/applications.xlsx (also written after every apply/loop cycle)
+jobbot auto alerts [--connect] [--eml-dir DIR] [--decide]   # LinkedIn/Indeed/Naukri/Wellfound alert emails
+jobbot auto undo ID                    # undo an "applied" the autopilot recorded (back to approved)
 ```
 
 Planned: `jobbot fill` (fill approved jobs, stop before submit), `pytest -m llm`.

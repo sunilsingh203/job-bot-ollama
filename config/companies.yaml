@@ -1,0 +1,78 @@
+# Company job boards read by `jobbot auto fetch` (public, keyless APIs).
+# Slugs come from careers-page URLs: job-boards.greenhouse.io/<slug>,
+# jobs.lever.co/<slug>, jobs.ashbyhq.com/<slug>, jobs.smartrecruiters.com/<Company>.
+# `jobbot auto discover` adds companies with open jobs in India.
+ashby:
+- atlan
+- bureau
+- clickhouse
+- gainsight
+- kong
+- mindbody
+- notion
+- plaid
+- poshmark
+- posthog
+- redis
+- sardine
+- sarvam
+- snowflake
+- supabase
+- tekion
+- temporal
+- thoughtworks
+greenhouse:
+- agoda
+- airbnb
+- airtable
+- chargepoint
+- chime
+- cloudflare
+- cockroachlabs
+- coinbase
+- databricks
+- datadog
+- devrev
+- dropbox
+- druva
+- elastic
+- figma
+- fivetran
+- gitlab
+- glance
+- grafanalabs
+- groww
+- hackerrank
+- highradius
+- inmobi
+- mongodb
+- neo4j
+- netlify
+- newrelic
+- observeai
+- okta
+- rubrik
+- salesloft
+- stripe
+- sumologic
+- tide
+- toast
+- truecaller
+- twilio
+- vercel
+- yugabyte
+- zscaler
+keka:
+- pennanttech
+- teachmint
+lever:
+- cred
+- fampay
+- fi
+- meesho
+- mindtickle
+- nium
+- outreach
+- paytm
+- pocketfm
+- zeta
