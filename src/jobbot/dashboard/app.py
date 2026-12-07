@@ -11,12 +11,14 @@ Rules (review-dashboard spec):
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import streamlit as st
 
+from jobbot.autopilot.answers import ANSWERS_FILE, QUESTIONS_FILE, AnswerBank, QuestionLog
 from jobbot.config import PROFILE_PATH, ConfigError, load_profile, load_settings
 from jobbot.dashboard.view import (
     JobCard,
@@ -344,6 +346,87 @@ def _manual_tab(
             )
 
 
+NO_CHOICE = "(choose)"
+QUESTIONS_SHOWN = 100  # most-waited-on questions shown at once
+
+
+def _on_save_answer(answers_dir: Path, question: str, options: list[str], widget: str) -> None:
+    value = str(st.session_state.get(widget) or "").strip()
+    if not value or value == NO_CHOICE:
+        _flash("error", "Type or pick an answer first.")
+        return
+    try:
+        AnswerBank(answers_dir / ANSWERS_FILE).set(question, value, options)
+    except (ValueError, OSError) as e:
+        _flash("error", f"Not saved: {e}")
+        return
+    _flash("success", f"Saved. Used from now on for: {question[:80]}")
+
+
+def _on_delete_answer(answers_dir: Path, key: str) -> None:
+    try:
+        AnswerBank(answers_dir / ANSWERS_FILE).remove(key)
+    except (ValueError, OSError) as e:
+        _flash("error", f"Not deleted: {e}")
+        return
+    _flash("success", "Answer deleted.")
+
+
+def _widget_key(prefix: str, key: str) -> str:
+    return f"{prefix}-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+def _questions_tab(
+    store: JobStore, answers_dir: Path, open_qs: list[dict], bank: AnswerBank
+) -> None:
+    st.subheader("Questions jobbot could not answer")
+    st.caption(
+        "Required questions from company forms that profile.yaml does not answer. Answer each "
+        "one once: it is saved in data/answers.yaml, used for this exact question on every "
+        "later form, and the jobs waiting on it are filled again by the next auto apply / loop."
+    )
+    if not open_qs:
+        st.text("No unanswered questions.")
+    _limit_note(min(len(open_qs), QUESTIONS_SHOWN), len(open_qs))
+    for q in open_qs[:QUESTIONS_SHOWN]:
+        widget = _widget_key("qa", q["key"])
+        with st.container(border=True):
+            st.text(q["question"])
+            names = []
+            for job_id in q["job_ids"][:5]:
+                row = store.get(job_id)
+                if row is not None:
+                    names.append(f"{row['company']} ({row['title']})")
+            more = f" +{len(q['job_ids']) - 5} more" if len(q["job_ids"]) > 5 else ""
+            st.caption(md_escape(f"{len(q['job_ids'])} job(s) waiting: " + "; ".join(names) + more))
+            if q["did_not_fit"]:
+                st.caption(
+                    md_escape(f"Your saved answer '{q['did_not_fit']}' did not fit this form.")
+                )
+            if q["options"]:
+                st.selectbox("Your answer", [NO_CHOICE, *q["options"]], key=widget)
+            elif q["kind"] == "textarea":
+                st.text_area("Your answer", key=widget)
+            else:
+                st.text_input("Your answer", key=widget)
+            st.button(
+                "Save answer",
+                key=f"{widget}-save",
+                on_click=_on_save_answer,
+                args=(answers_dir, q["question"], q["options"], widget),
+            )
+    with st.expander(f"Saved answers ({len(bank.entries)})"):
+        for key, entry in sorted(bank.entries.items(), key=lambda kv: kv[1]["question"].lower()):
+            choices = f"  [{' / '.join(entry['options'])}]" if entry["options"] else ""
+            st.text(f"{entry['question']}{choices}\n-> {entry['answer']}")
+            st.button(
+                "Delete",
+                key=_widget_key("qa-del", key),
+                on_click=_on_delete_answer,
+                args=(answers_dir, key),
+            )
+
+
 def _history_tab(store: JobStore, db_path: Path, limit: int) -> None:
     st.subheader("Reviewed")
     reviewed = store.reviewed(limit)
@@ -403,7 +486,12 @@ def _skipped_tab(store: JobStore, limit: int) -> None:
 
 
 def render(
-    db_path: Path, resumes_dir: Path, *, list_limit: int, profile_path: Path | None = None
+    db_path: Path,
+    resumes_dir: Path,
+    *,
+    list_limit: int,
+    profile_path: Path | None = None,
+    answers_dir: Path | None = None,
 ) -> None:
     """The whole page. One `JobStore` per rerun; no data caching (fresh from the DB)."""
     st.set_page_config(page_title="jobbot review", layout="wide")
@@ -420,7 +508,16 @@ def render(
 
     try:
         with JobStore(db_path) as store:
-            _page(store, db_path, library, known, library_error, list_limit, profile_path)
+            _page(
+                store,
+                db_path,
+                library,
+                known,
+                library_error,
+                list_limit,
+                profile_path,
+                answers_dir,
+            )
     except sqlite3.OperationalError as e:
         if "locked" not in str(e):
             raise
@@ -435,8 +532,9 @@ def _page(
     library_error: str | None,
     list_limit: int,
     profile_path: Path | None = None,
+    answers_dir: Path | None = None,
 ) -> None:
-    """Header counts and the four tabs, read from one open store."""
+    """Header counts and the tabs, read from one open store."""
     counts = store.counts()
     st.text(counts_line(counts))
     _show_flash()
@@ -448,14 +546,21 @@ def _page(
     pending = counts.get("pending_review", 0)
     manual = counts.get("manual", 0)
     skipped = sum(counts.get(s, 0) for s in SKIPPED_STATUSES)
-    review, manual_t, history, skipped_t = st.tabs(
-        [
-            f"Review ({pending})",
-            f"Manual ({manual})",
-            "History",
-            f"Skipped / filtered / failed ({skipped})",
-        ]
-    )
+    names = [
+        f"Review ({pending})",
+        f"Manual ({manual})",
+        "History",
+        f"Skipped / filtered / failed ({skipped})",
+    ]
+    bank, open_qs, answers_error = None, [], None
+    if answers_dir is not None:
+        try:
+            bank = AnswerBank(answers_dir / ANSWERS_FILE)
+            open_qs = QuestionLog(answers_dir / QUESTIONS_FILE).open_questions(bank)
+        except (ValueError, OSError) as e:
+            answers_error = str(e)
+        names.append(f"Questions ({len(open_qs)})")
+    review, manual_t, history, skipped_t, *rest = st.tabs(names)
     with review:
         _review_tab(store, db_path, library, known, pending, list_limit)
     with manual_t:
@@ -464,6 +569,12 @@ def _page(
         _history_tab(store, db_path, list_limit)
     with skipped_t:
         _skipped_tab(store, list_limit)
+    if rest:
+        with rest[0]:
+            if answers_error:
+                st.error(md_escape(answers_error))
+            elif bank is not None and answers_dir is not None:
+                _questions_tab(store, answers_dir, open_qs, bank)
 
 
 def main() -> None:
@@ -477,6 +588,7 @@ def main() -> None:
         settings.resumes_dir,
         list_limit=settings.dashboard.list_limit,
         profile_path=PROFILE_PATH,
+        answers_dir=settings.data_dir,
     )
 
 

@@ -22,6 +22,7 @@ from typing import Any
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
+from jobbot.autopilot.answers import AnswerBank, Question, real_options
 from jobbot.config import Profile
 
 Notify = Callable[[str], None]
@@ -242,6 +243,7 @@ class FillResult:
     left_for_user: list[str] = field(default_factory=list)  # consent boxes, optional blanks
     resume_uploaded: bool = False
     errors: list[str] = field(default_factory=list)
+    questions: list[Question] = field(default_factory=list)  # for the answer bank
 
     @property
     def complete(self) -> bool:
@@ -259,10 +261,12 @@ class FillResult:
 
 
 class ProfileAnswers:
-    """Answers from profile.yaml only. Returns None when the profile has no answer."""
+    """Answers from profile.yaml and your saved answers (data/answers.yaml) only. Returns None
+    when there is no answer: jobbot never makes one up."""
 
-    def __init__(self, profile: Profile) -> None:
+    def __init__(self, profile: Profile, bank: AnswerBank | None = None) -> None:
         self.p = profile
+        self.bank = bank
         self.extra: dict[str, Any] = dict(profile.model_extra or {})
         self.custom: list[tuple[re.Pattern[str], str]] = []
         for item in self.extra.get("custom_answers") or []:
@@ -322,7 +326,13 @@ class ProfileAnswers:
         v = self._get(key)
         return None if v in (None, "") else str(v)
 
-    def answer(self, label: str) -> str | None:
+    def answer(self, label: str, options: list[str] | None = None) -> str | None:
+        """Your saved answer to exactly this question (and options) first, then profile.yaml
+        `custom_answers`, then the profile fields."""
+        if self.bank is not None:
+            saved = self.bank.get(label, options)
+            if saved is not None:
+                return saved
         for pattern, answer in self.custom:
             if pattern.search(label):
                 return answer
@@ -395,17 +405,19 @@ def fill_form(page: Page, answers: ProfileAnswers, resume: Path, notify: Notify)
                     else:
                         result.left_for_user.append(f.option or f.label)
                     continue
-                ans = answers.answer(f.label)
                 done_groups.add(key)
+                group = [g for g in fields if g.type == f.type and g.name == f.name]
+                ans = answers.answer(f.label, [g.option for g in group])
                 if ans is None:
                     if f.required:
                         result.unanswered.append(f.label)
+                        result.questions.append(_question(f, [g.option for g in group]))
                     continue
-                group = [g for g in fields if g.type == f.type and g.name == f.name]
                 choice = pick_option([g.option for g in group], ans)
                 if choice is None:
                     if f.required:
                         result.unanswered.append(f"{f.label} (no option matches '{ans}')")
+                        result.questions.append(_question(f, [g.option for g in group]))
                     continue
                 target = next(g for g in group if g.option == choice)
                 page.check(target.selector)
@@ -413,22 +425,25 @@ def fill_form(page: Page, answers: ProfileAnswers, resume: Path, notify: Notify)
                 continue
             if f.value.strip():
                 continue  # already filled (e.g. by the site's resume parser)
-            ans = answers.answer(f.label)
+            ans = answers.answer(f.label, f.options if f.tag == "select" else None)
             if ans is None:
                 if f.required:
                     result.unanswered.append(f.label or f.name)
+                    result.questions.append(_question(f, f.options))
                 continue
             if f.tag == "select":
                 choice = pick_option(f.options, ans)
                 if choice is None:
                     if f.required:
                         result.unanswered.append(f"{f.label} (no option matches '{ans}')")
+                        result.questions.append(_question(f, f.options))
                     continue
                 page.select_option(f.selector, label=choice)
             elif f.combobox:
                 if not _fill_combobox(page, f, ans):
                     if f.required:
                         result.unanswered.append(f"{f.label} (no option matches '{ans}')")
+                        result.questions.append(_question(f, []))
                     continue
             else:
                 if not _type_and_check(page, f, ans):
@@ -439,6 +454,14 @@ def fill_form(page: Page, answers: ProfileAnswers, resume: Path, notify: Notify)
         except PlaywrightError as e:
             result.errors.append(f"{f.label or f.name}: {str(e).splitlines()[0][:120]}")
     return result
+
+
+def _question(f: Field, options: list[str]) -> Question:
+    """A required field with no answer, for the answer bank (placeholder options dropped)."""
+    kind = "combobox" if f.combobox else ("textarea" if f.tag == "textarea" else f.type)
+    if f.tag == "select":
+        kind = "select"
+    return Question(label=f.label or f.name, kind=kind, options=real_options(options))
 
 
 _LOCATION_LABEL = re.compile(r"location|city", re.IGNORECASE)

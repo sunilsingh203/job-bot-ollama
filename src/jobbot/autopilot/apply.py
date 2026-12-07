@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from playwright.sync_api import BrowserContext
 from playwright.sync_api import Error as PlaywrightError
 
+from jobbot.autopilot.answers import AnswerBank, QuestionLog
 from jobbot.autopilot.excel import SUBMITTED_BY_BOT, SUBMITTED_BY_YOU
 from jobbot.autopilot.filler import (
     FormPage,
@@ -78,6 +79,8 @@ def apply_approved(
     limit: int | None = None,
     auto_submit: bool | None = None,
     unattended: bool = False,
+    bank: AnswerBank | None = None,
+    questions: QuestionLog | None = None,
     notify: Notify = print,
 ) -> ApplyStats:
     """Fill approved company-form jobs one by one.
@@ -87,6 +90,9 @@ def apply_approved(
     incomplete or shows a CAPTCHA is skipped at once and left approved for the user, and
     Submit is clicked only when `auto_submit` is on and every required field is filled.
     One job's error never stops the run; a closed browser window does.
+
+    With an answer bank (`bank` + `questions`): unanswered required questions are logged, and
+    jobs whose questions you have answered since are tried again (unattended too).
     """
     stats = ApplyStats()
     submit_myself = s.auto_submit if auto_submit is None else auto_submit
@@ -96,16 +102,34 @@ def apply_approved(
     if budget <= 0:
         notify(f"Daily limit reached ({s.daily_apply_limit} forms). Try again tomorrow.")
         return stats
-    rows = store.approved_for(list(FORM_FILL_PLATFORMS), budget, untried_only=unattended)
+    rows = retry_rows(store, bank, questions, budget)
+    if rows:
+        notify(f"{len(rows)} job(s) to try again: their questions are answered now")
+    seen = {r["id"] for r in rows}
+    for row in store.approved_for(list(FORM_FILL_PLATFORMS), budget, untried_only=unattended):
+        if len(rows) >= budget:
+            break
+        if row["id"] not in seen:
+            rows.append(row)
     if not rows:
         notify("No approved Greenhouse / Lever / Ashby jobs to apply to.")
         return stats
-    answers = ProfileAnswers(profile)
+    answers = ProfileAnswers(profile, bank)
     for i, row in enumerate(rows, 1):
         notify(f"[{i}/{len(rows)}] #{row['id']} {row['title']} @ {row['company']}")
         try:
             _apply_one(
-                ctx, store, library, answers, s, row, submit_myself, unattended, stats, notify
+                ctx,
+                store,
+                library,
+                answers,
+                s,
+                row,
+                submit_myself,
+                unattended,
+                stats,
+                notify,
+                questions,
             )
         except BrowserGone:
             notify("    the Chrome window was closed: stopping this run")
@@ -131,6 +155,7 @@ def _apply_one(
     unattended: bool,
     stats: ApplyStats,
     notify: Notify,
+    questions: QuestionLog | None = None,
 ) -> None:
     resume_id = effective_resume(row)
     entry = library.get(resume_id) if resume_id else None
@@ -165,6 +190,8 @@ def _apply_one(
             return
         stats.filled += 1
         notify(f"    {summary}")
+        if questions is not None:
+            questions.record(row["id"], result.questions)
         if unattended:
             outcome, clicked = _unattended_submit(
                 page, form, result.complete, submit_myself, s, notify
@@ -174,6 +201,8 @@ def _apply_one(
                 page, form, result.complete, submit_myself, s, notify
             )
         _finish(store, row["id"], outcome, clicked, summary, stats, notify)
+        if questions is not None and outcome == "confirmed":
+            questions.forget_job(row["id"])
     finally:
         _close(page)
 
@@ -252,6 +281,26 @@ def _finish(
         notify("    Submit clicked but no confirmation seen: left for you to check")
     elif outcome == "timeout":
         notify("    no confirmation seen: job stays approved")
+
+
+def retry_rows(
+    store: JobStore, bank: AnswerBank | None, questions: QuestionLog | None, budget: int
+) -> list:
+    """Approved company-form jobs whose logged questions you have answered since they were
+    tried."""
+    if bank is None or questions is None:
+        return []
+    rows = []
+    for job_id in questions.ready_jobs(bank):
+        row = store.get(job_id)
+        if row is None or row["status"] != "approved":
+            questions.forget_job(job_id)  # applied, rejected or undone meanwhile
+            continue
+        if row["platform"] in FORM_FILL_PLATFORMS:
+            rows.append(row)
+        if len(rows) >= budget:
+            break
+    return rows
 
 
 def _note_tried(store: JobStore, job_id: int, note: str) -> None:

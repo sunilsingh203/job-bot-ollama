@@ -18,7 +18,8 @@ from rich.panel import Panel
 from rich.table import Table
 
 from jobbot.autopilot.alerts import ingest
-from jobbot.autopilot.apply import apply_approved, auto_approve, remaining_today
+from jobbot.autopilot.answers import ANSWERS_FILE, QUESTIONS_FILE, AnswerBank, QuestionLog
+from jobbot.autopilot.apply import apply_approved, auto_approve, remaining_today, retry_rows
 from jobbot.autopilot.discover import CANDIDATES_FILE, discover, load_candidates
 from jobbot.autopilot.excel import export_applications
 from jobbot.autopilot.fetch import Relevance, fetch_all, load_companies
@@ -693,6 +694,7 @@ def auto_apply(
     except ConfigError as e:
         _fail(str(e))
     browser = settings.browser.model_copy(update={"profile_dir": settings.autopilot.profile_dir})
+    bank, questions = _answer_store(settings)
     with _store(settings) as store:
         left = remaining_today(store, settings.autopilot)
         console.print(f"Forms left today: {left} / {settings.autopilot.daily_apply_limit}")
@@ -706,6 +708,8 @@ def auto_apply(
                     settings.autopilot,
                     limit=limit,
                     auto_submit=submit,
+                    bank=bank,
+                    questions=questions,
                     notify=_plain,
                 )
         except BrowserError as e:
@@ -718,6 +722,7 @@ def auto_apply(
         f"[bold]Done:[/] {stats.filled} filled, {stats.applied} applied, "
         f"{stats.waiting} waiting for you, {stats.skipped} skipped"
     )
+    _questions_hint(bank, questions)
 
 
 @auto_app.command("loop")
@@ -807,18 +812,24 @@ def _one_cycle(settings, companies, library, profile, threshold, do_submit, brow
             if remaining_today(store, ap) == 0:
                 console.print("daily limit reached; filling resumes tomorrow")
                 return
-            if not store.approved_for(list(FORM_FILL_PLATFORMS), 1, untried_only=True):
+            bank, questions = _answer_store(settings)
+            if not retry_rows(store, bank, questions, 1) and not store.approved_for(
+                list(FORM_FILL_PLATFORMS), 1, untried_only=True
+            ):
                 console.print("no new approved company-form jobs")
+                _questions_hint(bank, questions)
                 return
             with open_browser(browser) as (ctx, _):
                 done = apply_approved(
                     ctx, store, library, profile, ap,
-                    auto_submit=do_submit, unattended=True, notify=_plain,
+                    auto_submit=do_submit, unattended=True,
+                    bank=bank, questions=questions, notify=_plain,
                 )  # fmt: skip
             console.print(
                 f"forms: {done.filled} filled, {done.applied} applied, "
                 f"{done.waiting} left for you, {done.skipped} skipped"
             )
+            _questions_hint(bank, questions)
 
         def alerts() -> None:
             if not (settings.data_dir / GMAIL_TOKEN_FILE).exists():
@@ -909,6 +920,88 @@ def auto_undo(job_id: Annotated[int, typer.Argument(help="Job # from the Excel s
             _fail(str(e))
         _export(store, settings)
     console.print(f"Job #{job_id} is back in the approved list.")
+
+
+@auto_app.command("questions")
+def auto_questions(
+    answer: Annotated[
+        bool, typer.Option("--answer", help="Answer them here, one by one (Enter skips one).")
+    ] = False,
+) -> None:
+    """Company-form questions jobbot could not answer, and how many jobs wait on each.
+
+    Each answer is saved in data/answers.yaml and used for that exact question on every later
+    form; the jobs waiting on it are filled again by the next `auto apply` / `auto loop`.
+    """
+    settings = load_settings()
+    bank, log = _answer_store(settings)
+    if bank is None:
+        _fail(f"Fix or delete {display_path(settings.data_dir / ANSWERS_FILE)} first.")
+    open_qs = log.open_questions(bank)
+    if not open_qs:
+        console.print("No unanswered questions.")
+        return
+    console.print(f"[bold]{len(open_qs)} question(s)[/] waiting for your answer:")
+    for n, q in enumerate(open_qs, 1):
+        console.print(f"{n}. {escape(q['question'])}  [dim]({len(q['job_ids'])} job(s))[/]")
+        if q["options"]:
+            console.print("   options: " + escape(" / ".join(q["options"])))
+        if q["did_not_fit"]:
+            console.print(
+                f"   [yellow]your saved answer did not fit:[/] {escape(q['did_not_fit'])}"
+            )
+    if not answer:
+        console.print(
+            "Answer them: jobbot auto questions --answer (or the dashboard's Questions tab)"
+        )
+        return
+    saved = 0
+    for q in open_qs:
+        console.rule()
+        console.print(escape(q["question"]))
+        for i, option in enumerate(q["options"], 1):
+            console.print(f"  {i}. {escape(option)}")
+        prompt = "Your answer (number or text; Enter to skip)" if q["options"] else "Your answer"
+        reply = typer.prompt(prompt, default="", show_default=False).strip()
+        if not reply:
+            continue
+        if q["options"]:
+            if reply.isdigit() and 1 <= int(reply) <= len(q["options"]):
+                reply = q["options"][int(reply) - 1]
+            else:
+                match = [o for o in q["options"] if o.lower() == reply.lower()]
+                if not match:
+                    console.print("[yellow]Not one of the options; skipped.[/]")
+                    continue
+                reply = match[0]
+        bank.set(q["question"], reply, q["options"])
+        saved += 1
+    console.print(
+        f"[bold]{saved} answer(s) saved[/] to {display_path(settings.data_dir / ANSWERS_FILE)}. "
+        "The next auto apply / auto loop fills the waiting jobs again."
+    )
+
+
+def _answer_store(settings: Settings) -> tuple[AnswerBank | None, QuestionLog]:
+    """Your saved form answers and the question log (data/). A broken answers.yaml is reported
+    and left out: forms are then filled from profile.yaml only."""
+    log = QuestionLog(settings.data_dir / QUESTIONS_FILE)
+    try:
+        return AnswerBank(settings.data_dir / ANSWERS_FILE), log
+    except (ValueError, OSError) as e:
+        console.print(f"[yellow]Saved answers not used:[/] {escape(str(e))}")
+        return None, log
+
+
+def _questions_hint(bank: AnswerBank | None, log: QuestionLog) -> None:
+    if bank is None:
+        return
+    waiting = log.open_questions(bank)
+    if waiting:
+        console.print(
+            f"[yellow]{len(waiting)} form question(s) need your answer[/]: "
+            "jobbot auto questions --answer (or the dashboard's Questions tab)"
+        )
 
 
 @auto_app.command("export")
