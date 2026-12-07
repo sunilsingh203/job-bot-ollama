@@ -7,12 +7,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from jobbot.autopilot.datasets import SKIPPED_FILE, SkipList, openapply, snapshot_dates
 from jobbot.autopilot.sources import BOARD_PLATFORMS, FEED_PLATFORMS, Feeds, SourceError
 from jobbot.config import AutopilotSettings, ConfigError, read_yaml
 from jobbot.db import JobStore, ReviewError
 from jobbot.models import Job
 
 COMPANIES_FILE = "companies.yaml"
+DATASET_SOURCE = "openapply"  # the open-apply-jobs daily snapshot (datasets.py)
 # Remote jobs whose location says one of these are open to someone in India.
 _OPEN_REMOTE = re.compile(r"worldwide|anywhere|global|\b(apac|asia|india)\b", re.IGNORECASE)
 # ... unless it also names another region without India/APAC ("Anywhere in the US").
@@ -152,6 +154,7 @@ def fetch_all(
     companies: dict[str, list[str]],
     *,
     only: list[str] | None = None,
+    data_dir: Path | None = None,
     notify: Notify = print,
 ) -> FetchStats:
     keep = Relevance(settings)
@@ -202,6 +205,41 @@ def fetch_all(
         elif platform in FEED_PLATFORMS:
             if not run(platform, getattr(feeds, platform)(keep)):
                 return stats
+        elif platform == DATASET_SOURCE:
+            if not _run_dataset(store, feeds, settings, keep, run, stats, data_dir, notify):
+                return stats
         else:
             notify(f"  unknown source '{platform}' in autopilot.sources; skipped")
     return stats
+
+
+def _run_dataset(store, feeds, settings, keep, run, stats, data_dir, notify) -> bool:
+    """The open-apply-jobs snapshot, one job system at a time. False when the run cap was hit."""
+    try:
+        dates = snapshot_dates(feeds)
+    except SourceError as e:
+        stats.by_source[DATASET_SOURCE] = SourceStats(error=str(e))
+        notify(f"  {DATASET_SOURCE}: skipped - {e}")
+        return True
+    skipped = SkipList(data_dir / SKIPPED_FILE if data_dir else None)
+
+    def known(platform: str, key: str) -> bool:
+        return store.get_by_key(platform, key) is not None
+
+    try:
+        for platform in settings.dataset_platforms:
+            jobs = openapply(
+                feeds,
+                keep,
+                platform=platform,
+                known=known,
+                skipped=skipped,
+                dates=dates,
+                max_age_days=settings.dataset_max_age_days,
+                notify=notify,
+            )
+            if not run(f"{DATASET_SOURCE}/{platform}", jobs):
+                return False
+        return True
+    finally:
+        skipped.save()

@@ -91,6 +91,7 @@ class Feeds:
             headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT_S, follow_redirects=True
         )
         self._last = 0.0
+        self._ashby_boards: dict[str, list[dict]] = {}
 
     def close(self) -> None:
         self.client.close()
@@ -129,18 +130,7 @@ class Feeds:
     def greenhouse(self, slug: str, keep: Keep) -> Iterator[Job]:
         data = self.json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs", content="true")
         for j in _list(data, "jobs"):
-            job = Job(
-                platform="greenhouse",
-                job_key=f"{slug}:{j.get('id')}",
-                title=str(j.get("title") or ""),
-                company=str(j.get("company_name") or slug),
-                location=str((j.get("location") or {}).get("name") or ""),
-                description=html_to_text(j.get("content")),
-                url=j.get("absolute_url"),
-                easy_apply=True,
-                posted_at=_iso(j.get("first_published") or j.get("updated_at")),
-            )
-            job.remote = "remote" in job.location.lower()
+            job = greenhouse_job(j, slug)
             if keep(job):
                 yield job
 
@@ -149,60 +139,48 @@ class Feeds:
         if not isinstance(data, list):
             raise SourceError(f"lever {slug}: unexpected response")
         for j in data:
-            cats = j.get("categories") or {}
-            locs = cats.get("allLocations") or [cats.get("location") or ""]
-            parts = [j.get("descriptionPlain") or html_to_text(j.get("description"))]
-            for section in j.get("lists") or []:
-                parts.append(f"{section.get('text', '')}\n{html_to_text(section.get('content'))}")
-            parts.append(j.get("additionalPlain") or "")
-            job = Job(
-                platform="lever",
-                job_key=f"{slug}:{j.get('id')}",
-                title=str(j.get("text") or ""),
-                company=slug,
-                location=", ".join(str(x) for x in locs if x),
-                description="\n\n".join(p for p in parts if p).strip(),
-                url=j.get("hostedUrl"),
-                easy_apply=True,
-                remote=(j.get("workplaceType") == "remote"),
-                posted_at=_iso(j.get("createdAt")),
-            )
-            country = {"IN": "India"}.get(j.get("country") or "", j.get("country") or "")
-            if country and country.lower() not in job.location.lower():
-                job.location = f"{job.location} ({country})".strip()
+            if isinstance(j, dict):
+                job = lever_job(j, slug)
+                if keep(job):
+                    yield job
+
+    def ashby(self, slug: str, keep: Keep) -> Iterator[Job]:
+        for j in self._ashby_board(slug):
+            if j.get("isListed") is False:
+                continue
+            job = ashby_job(j, slug)
             if keep(job):
                 yield job
 
-    def ashby(self, slug: str, keep: Keep) -> Iterator[Job]:
-        data = self.json(
-            f"https://api.ashbyhq.com/posting-api/job-board/{slug}", includeCompensation="true"
-        )
-        for j in _list(data, "jobs"):
-            if j.get("isListed") is False:
-                continue
-            addr = ((j.get("address") or {}).get("postalAddress") or {}).get("addressCountry")
-            locs = [j.get("location") or ""] + [
-                s.get("location", "") for s in j.get("secondaryLocations") or []
-            ]
-            location = ", ".join(x for x in locs if x)
-            if addr and addr.lower() not in location.lower():
-                location = f"{location} ({addr})"
-            comp = (j.get("compensation") or {}).get("compensationTierSummary")
-            job = Job(
-                platform="ashby",
-                job_key=f"{slug}:{j.get('id')}",
-                title=str(j.get("title") or ""),
-                company=slug,
-                location=location,
-                description=j.get("descriptionPlain") or html_to_text(j.get("descriptionHtml")),
-                url=j.get("jobUrl"),
-                easy_apply=True,
-                remote=bool(j.get("isRemote")),
-                salary=comp,
-                posted_at=_iso(j.get("publishedAt")),
+    def _ashby_board(self, slug: str) -> list[dict]:
+        """An Ashby board's jobs, read once per run (Ashby has no one-job endpoint)."""
+        if slug not in self._ashby_boards:
+            data = self.json(
+                f"https://api.ashbyhq.com/posting-api/job-board/{slug}", includeCompensation="true"
             )
-            if keep(job):
-                yield job
+            self._ashby_boards[slug] = _list(data, "jobs")
+        return self._ashby_boards[slug]
+
+    def one_job(self, platform: str, slug: str, job_id: str) -> Job | None:
+        """One posting, fresh from the company's own public job API (Greenhouse, Lever,
+        Ashby). None when the posting is gone: the job is closed."""
+        try:
+            if platform == "greenhouse":
+                j = self.json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}")
+                return greenhouse_job(j, slug) if isinstance(j, dict) and j.get("id") else None
+            if platform == "lever":
+                j = self.json(f"https://api.lever.co/v0/postings/{slug}/{job_id}", mode="json")
+                return lever_job(j, slug) if isinstance(j, dict) and j.get("id") else None
+            if platform == "ashby":
+                for j in self._ashby_board(slug):
+                    if str(j.get("id")) == job_id and j.get("isListed") is not False:
+                        return ashby_job(j, slug)
+                return None
+        except SourceError as e:
+            if "(404)" in str(e):
+                return None
+            raise
+        raise ValueError(f"no one-job API for '{platform}'")
 
     def smartrecruiters(self, company: str, keep: Keep) -> Iterator[Job]:
         base = f"https://api.smartrecruiters.com/v1/companies/{company}/postings"
@@ -393,6 +371,74 @@ class Feeds:
                 )
                 if job.job_key and keep(job):
                     yield job
+
+
+def greenhouse_job(j: dict, slug: str) -> Job:
+    """A Greenhouse job-board API job (list item with content, or the one-job response)."""
+    job = Job(
+        platform="greenhouse",
+        job_key=f"{slug}:{j.get('id')}",
+        title=str(j.get("title") or ""),
+        company=str(j.get("company_name") or slug),
+        location=str((j.get("location") or {}).get("name") or ""),
+        description=html_to_text(j.get("content")),
+        url=j.get("absolute_url"),
+        easy_apply=True,
+        posted_at=_iso(j.get("first_published") or j.get("updated_at")),
+    )
+    job.remote = "remote" in job.location.lower()
+    return job
+
+
+def lever_job(j: dict, slug: str) -> Job:
+    """A Lever postings API posting."""
+    cats = j.get("categories") or {}
+    locs = cats.get("allLocations") or [cats.get("location") or ""]
+    parts = [j.get("descriptionPlain") or html_to_text(j.get("description"))]
+    for section in j.get("lists") or []:
+        parts.append(f"{section.get('text', '')}\n{html_to_text(section.get('content'))}")
+    parts.append(j.get("additionalPlain") or "")
+    job = Job(
+        platform="lever",
+        job_key=f"{slug}:{j.get('id')}",
+        title=str(j.get("text") or ""),
+        company=slug,
+        location=", ".join(str(x) for x in locs if x),
+        description="\n\n".join(p for p in parts if p).strip(),
+        url=j.get("hostedUrl"),
+        easy_apply=True,
+        remote=(j.get("workplaceType") == "remote"),
+        posted_at=_iso(j.get("createdAt")),
+    )
+    country = {"IN": "India"}.get(j.get("country") or "", j.get("country") or "")
+    if country and country.lower() not in job.location.lower():
+        job.location = f"{job.location} ({country})".strip()
+    return job
+
+
+def ashby_job(j: dict, slug: str) -> Job:
+    """An Ashby posting-API job."""
+    addr = ((j.get("address") or {}).get("postalAddress") or {}).get("addressCountry")
+    locs = [j.get("location") or ""] + [
+        s.get("location", "") for s in j.get("secondaryLocations") or []
+    ]
+    location = ", ".join(x for x in locs if x)
+    if addr and addr.lower() not in location.lower():
+        location = f"{location} ({addr})"
+    comp = (j.get("compensation") or {}).get("compensationTierSummary")
+    return Job(
+        platform="ashby",
+        job_key=f"{slug}:{j.get('id')}",
+        title=str(j.get("title") or ""),
+        company=slug,
+        location=location,
+        description=j.get("descriptionPlain") or html_to_text(j.get("descriptionHtml")),
+        url=j.get("jobUrl"),
+        easy_apply=True,
+        remote=bool(j.get("isRemote")),
+        salary=comp,
+        posted_at=_iso(j.get("publishedAt")),
+    )
 
 
 def _list(data: object, key: str) -> list[dict]:

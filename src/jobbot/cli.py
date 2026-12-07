@@ -637,7 +637,13 @@ def auto_fetch(
         with Feeds(delay_s=settings.autopilot.request_delay_s) as feeds:
             try:
                 stats = fetch_all(
-                    store, feeds, settings.autopilot, companies, only=source, notify=_plain
+                    store,
+                    feeds,
+                    settings.autopilot,
+                    companies,
+                    only=source,
+                    data_dir=settings.data_dir,
+                    notify=_plain,
                 )
             except KeyboardInterrupt:
                 console.print("[yellow]Fetch interrupted (progress is saved).[/]")
@@ -788,7 +794,9 @@ def _one_cycle(settings, companies, library, profile, threshold, do_submit, brow
 
         def fetch() -> None:
             with Feeds(delay_s=ap.request_delay_s) as feeds:
-                stats = fetch_all(store, feeds, ap, companies, notify=_plain)
+                stats = fetch_all(
+                    store, feeds, ap, companies, data_dir=settings.data_dir, notify=_plain
+                )
             console.print(f"fetched: {stats.seen} relevant, {stats.new} new")
 
         def approve() -> None:

@@ -38,7 +38,12 @@ dashboard:
   list_limit: 200             # max rows shown per dashboard tab
 
 autopilot:                    # experiment: `jobbot auto ...` (public job feeds + company forms)
-  sources: [greenhouse, lever, ashby, smartrecruiters, keka, himalayas, remotive, remoteok, jobicy, weworkremotely]
+  sources: [greenhouse, lever, ashby, smartrecruiters, keka, himalayas, remotive, remoteok, jobicy, weworkremotely, openapply]
+  # openapply = the open-apply-jobs daily snapshot (Hugging Face, MIT): public job boards of tens
+  # of thousands of companies. Greenhouse/Lever/Ashby jobs can be auto-filled; the rest go to the
+  # manual list.
+  dataset_platforms: [greenhouse, lever, ashby, workday, smartrecruiters, rippling, gem]
+  dataset_max_age_days: 60    # skip older postings (evergreen ads, ghost jobs)
   # title_include / title_exclude / locations_include: regex/word lists (see config.py defaults)
   remote_worldwide_ok: true   # keep remote jobs open worldwide / APAC / India
   request_delay_s: 1.0        # pause between feed requests

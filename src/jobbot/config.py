@@ -102,8 +102,24 @@ class AutopilotSettings(BaseModel):
             "remoteok",
             "jobicy",
             "weworkremotely",
+            "openapply",
         ]
     )
+    # Source "openapply" (the open-apply-jobs daily snapshot): which job systems to read.
+    # Greenhouse/Lever/Ashby jobs can be auto-filled; the others go to your manual list.
+    dataset_platforms: list[str] = Field(
+        default_factory=lambda: [
+            "greenhouse",
+            "lever",
+            "ashby",
+            "workday",
+            "smartrecruiters",
+            "rippling",
+            "gem",
+        ]
+    )
+    # Skip dataset postings older than this many days (evergreen ads, ghost jobs). None = keep.
+    dataset_max_age_days: int | None = Field(default=60, ge=1)
     # A job is kept only if its title matches one of these (case-insensitive regex) ...
     title_include: list[str] = Field(
         default_factory=lambda: [
