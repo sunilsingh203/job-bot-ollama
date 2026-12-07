@@ -18,6 +18,7 @@ from jobbot.autopilot.answers import (
     AnswerBank,
     Question,
     QuestionLog,
+    display_label,
     question_key,
 )
 from jobbot.autopilot.fetch import store_job
@@ -45,6 +46,14 @@ def test_key_ignores_case_punctuation_and_required_marks():
     assert question_key("Which shift suits you? *") == question_key("which SHIFT suits you")
     assert question_key("Visa status (required)") == question_key("Visa status")
     assert question_key("Gender ✱") == question_key("gender")
+
+
+def test_display_label_drops_required_marks_and_line_breaks():
+    assert display_label("What is your gender?*") == "What is your gender?"
+    assert display_label("Do you have a relative here?✱ ") == "Do you have a relative here?"
+    assert display_label("Visa status (Required)") == "Visa status"
+    assert display_label("Authorized to work in\n   the US? *") == "Authorized to work in the US?"
+    assert display_label("5 * 3 = ?") == "5 * 3 = ?"  # only a trailing mark
 
 
 def test_choice_questions_with_other_options_are_other_questions():
@@ -113,7 +122,8 @@ def test_open_questions_then_ready_after_answering(tmp_path):
     log.record(1, [SHIFT, WHY], when=PAST)
     log.record(2, [SHIFT], when=PAST)
     open_qs = log.open_questions(bank)
-    assert [q["question"] for q in open_qs] == [SHIFT.label, WHY.label]  # most-waited first
+    shown = [q["question"] for q in open_qs]
+    assert shown == ["Which shift suits you?", WHY.label]  # most-waited first, mark dropped
     assert open_qs[0]["job_ids"] == [1, 2] and open_qs[0]["options"] == ["Day", "Night"]
     assert log.ready_jobs(bank) == []
 
@@ -247,6 +257,56 @@ def test_fill_form_logs_unanswered_questions_then_uses_your_answers(tmp_path):
     assert page.values['[data-jobbot="0"]'] == "Night"
     assert page.checked == ['[data-jobbot="2"]']
     assert page.values['[data-jobbot="3"]'] == "I like it."
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [  # wording seen on live forms (2026-12-08 dry run)
+        ("Preferred First Name *", "Test"),  # "preferred" is not "referred"
+        ("Preferred Last Name*", "Person"),
+        ("Current company name?*", "Acme Corp"),
+        ("Current company ✱", "Acme Corp"),
+        ("Current job location?*", "Pune, India"),
+        ("Were you referred by a current employee?", None),
+        ("Referrer name", None),
+    ],
+)
+def test_live_form_labels(label, expected):
+    p = Profile.model_validate(
+        {
+            "name": "Test Person",
+            "total_experience_years": 0.8,
+            "current_company": "Acme Corp",
+            "current_location": "Pune, India",
+        }
+    )
+    assert ProfileAnswers(p, None).answer(label) == expected
+
+
+def test_consent_questions_are_never_answered_or_saved(tmp_path):
+    bank = AnswerBank(tmp_path / ANSWERS_FILE)
+    consent = ["Select...", "I agree", "I do not agree"]
+    bank.set("Consent to Privacy Notice", "I agree", consent)  # even if put there by hand
+    bank.set("Do you have an AWS certification?", "No", ["Yes", "No"])
+    fields = [
+        _field(
+            0, "Consent to Privacy Notice *", tag="select", type_="select-one", options=consent
+        ),  # fmt: skip
+        _field(1, "Privacy Statement", type_="radio", name="ps", option="I acknowledge"),
+        _field(2, "Candidate AI Usage Attestation", tag="textarea", type_="textarea"),
+        _field(
+            3,
+            "Do you have an AWS certification?",
+            tag="select",
+            type_="select-one",
+            options=["Yes", "No"],
+        ),  # fmt: skip
+    ]
+    page = FormPage(fields)
+    result = fill_form(page, ProfileAnswers(profile(), bank), tmp_path / "cv.pdf", print)
+    assert page.values == {'[data-jobbot="3"]': "No"} and page.checked == []
+    assert result.questions == []  # nothing offered for the answer bank
+    assert len([u for u in result.unanswered if "consent" in u]) == 3
 
 
 # --------------------------------------------------------------------------- retries

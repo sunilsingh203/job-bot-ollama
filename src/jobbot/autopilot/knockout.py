@@ -53,6 +53,11 @@ RULES = [
         "no",
         "can't work from that place",
     ),
+    Rule(
+        re.compile(r"\bclearance\b", re.IGNORECASE),
+        "no",
+        "needs a security clearance",
+    ),
 ]
 _WITHOUT = re.compile(r"\bwithout\b", re.IGNORECASE)
 _YEARS_ASKED = re.compile(r"\b(\d{1,2})\s*\+?\s*(?:or more |plus )?years?\b", re.IGNORECASE)

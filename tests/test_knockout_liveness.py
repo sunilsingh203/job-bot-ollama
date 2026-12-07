@@ -65,6 +65,28 @@ US = "Are you legally authorized to work in the United States?"
 SPONSOR = "Will you now or in the future require sponsorship for an employment visa?"
 WITHOUT = "Can you work in the US without visa sponsorship?"
 RELOCATE = "Are you willing to relocate to Berlin?"
+CLEARANCE = (  # seen on a live "Remote" form, 2026-12-08
+    "This position requires an active Top Secret US Security Clearance. "
+    "Do you currently maintain an active clearance?"
+)
+
+
+@pytest.mark.parametrize(
+    ("description", "locked"),
+    [
+        ("Remote. Must hold an active Top Secret clearance.", True),
+        ("You will need a U.S. security clearance to start.", True),
+        ("TS/SCI preferred.", True),
+        ("Security clearance needed for our India defence clients.", False),  # says India
+        ("Build CI/CD pipelines. AWS certification is a plus.", False),
+    ],
+)
+def test_clearance_jobs_are_region_locked(description, locked):
+    from jobbot.autopilot.fetch import Relevance
+
+    job = Job(platform="ashby", job_key="s:1", title="QA Engineer", location="Remote",
+              description=description, remote=True)  # fmt: skip
+    assert Relevance.region_locked(job) is locked
 
 
 @pytest.mark.parametrize(
@@ -82,6 +104,8 @@ RELOCATE = "Are you willing to relocate to Berlin?"
         (RELOCATE, "Yes", False),
         ("Do you have 3+ years of experience with Java?", "Yes", False),  # your answer wins
         ("Do you have 3+ years of experience with Java?", "No", True),
+        (CLEARANCE, "No", True),
+        (CLEARANCE, "Yes", False),
     ],
 )
 def test_your_answer_decides(tmp_path, label, saved, ruled_out):

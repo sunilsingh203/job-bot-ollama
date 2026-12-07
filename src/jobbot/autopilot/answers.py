@@ -35,6 +35,12 @@ def normalize_question(label: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
 
 
+def display_label(label: str) -> str:
+    """A question as you read it: one line, without a trailing "*" / "✱" / "(required)"."""
+    text = " ".join((label or "").split())
+    return re.sub(r"(\s*([*✱]|\(\s*required\s*\)))+$", "", text, flags=re.IGNORECASE)
+
+
 def real_options(options: Sequence[str] | None) -> list[str]:
     """A choice question's options without placeholders ("Select...", "--") or repeats."""
     out: list[str] = []
@@ -144,7 +150,7 @@ class AnswerBank:
         if not key or not answer:
             raise ValueError("both the question and the answer are needed")
         self.entries[key] = {
-            "question": question.strip(),
+            "question": display_label(question),
             "options": real_options(options),
             "answer": answer,
             "saved": _now(),
@@ -210,7 +216,11 @@ class QuestionLog:
             if not key or key in keys:
                 continue
             keys.append(key)
-            self.questions[key] = {"question": q.label, "kind": q.kind, "options": q.options}
+            self.questions[key] = {
+                "question": display_label(q.label),
+                "kind": q.kind,
+                "options": q.options,
+            }
         if keys:
             self.jobs[str(job_id)] = {"tried": when or _now(), "questions": keys}
         else:

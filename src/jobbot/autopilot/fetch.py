@@ -35,7 +35,8 @@ _REGION_LOCK = re.compile(
     rf"\s+(in|within)\s+(the\s+)?{_REGION}\b"
     rf"|\b{_REGION}[\s-]+only\b"
     rf"|\bonly\s+(open\s+to|accepting|hiring)\b.{{0,40}}\b{_REGION}\b"
-    rf"|\b(authori[sz]ed|eligible)\s+to\s+work\s+in\s+(the\s+)?{_REGION}\b",
+    rf"|\b(authori[sz]ed|eligible)\s+to\s+work\s+in\s+(the\s+)?{_REGION}\b"
+    r"|\b(top secret|ts\s*/\s*sci|(us|u\.s\.)\s+(security\s+)?clearance|security clearance)\b",
     re.IGNORECASE,
 )
 

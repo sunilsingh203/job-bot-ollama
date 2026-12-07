@@ -43,6 +43,13 @@ CAPTCHA_SELECTOR = (
     "iframe[src*='recaptcha'][title*='challenge' i], iframe[src*='challenges.cloudflare.com']"
 )
 CONSENT_RE = re.compile(r"consent|agree|privacy|terms|acknowledge|gdpr|certify", re.IGNORECASE)
+# A question of any field type that asks you to accept a legal text: left for you, never
+# answered from profile.yaml or the answer bank ("AWS certification?" is not one of them).
+LEGAL_RE = re.compile(
+    r"privacy|gdpr|consent|terms (and|&) conditions|terms of (use|service)"
+    r"|data (processing|protection|retention)|attest|\bcertify\b|acknowledg",
+    re.IGNORECASE,
+)
 
 # (label regex, answer key). First match wins. Keys are resolved by `ProfileAnswers.value`.
 # NO_ANSWER rules come first: questions that look like a profile field but are not about it
@@ -51,7 +58,7 @@ NO_ANSWER = "_none"
 FIELD_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(p, re.IGNORECASE), key)
     for p, key in [
-        (r"how did you (hear|find|learn|come)|referr|emergency|source of", NO_ANSWER),
+        (r"how did you (hear|find|learn|come)|\breferr|emergency|source of", NO_ANSWER),
         (r"\bfirst\s*name|given name", "first_name"),
         (r"\blast\s*name|surname|family name", "last_name"),
         (
@@ -65,7 +72,7 @@ FIELD_RULES: list[tuple[re.Pattern[str], str]] = [
         (r"git\s*hub|stack overflow", "github_url"),
         (r"portfolio|personal (web)?site|^\s*website", "portfolio_url"),
         (  # the field itself, not "...worked with your current employer?" questions
-            r"^\s*(current|present) (company|employer|organi[sz]ation)( name)?\s*[*✱]?\s*$"
+            r"^\s*(current|present) (company|employer|organi[sz]ation)( name)?\s*\??\s*[*✱]?\s*$"
             r"|^org\b",
             "current_company",
         ),
@@ -90,7 +97,7 @@ FIELD_RULES: list[tuple[re.Pattern[str], str]] = [
         (r"(willing|open).{0,30}(remote|work from home|wfh)\b", "remote_ok"),
         (r"^\s*country\b|country of residence", "country"),
         (
-            r"current (location|city)|where are you (currently )?(based|located)"
+            r"current (job |work )?(location|city)|where are you (currently )?(based|located)"
             r"|^\s*(location|city)\b",
             "current_location",
         ),
@@ -399,11 +406,23 @@ def fill_form(
                     result.resume_uploaded = True
                     result.filled.append("Resume")
                 continue
+            if f.type not in ("radio", "checkbox") and LEGAL_RE.search(f.label):
+                # consent / attestation as a dropdown or text field: never answered by the bot,
+                # never saved in the answer bank
+                if f.value.strip():
+                    continue
+                if f.required:
+                    result.unanswered.append(f"{f.label} (consent: answer it yourself)")
+                else:
+                    result.left_for_user.append(f.label)
+                continue
             if f.type in ("radio", "checkbox"):
                 key = f"{f.name}|{f.label}"
                 if key in done_groups:
                     continue
-                if f.type == "checkbox" and CONSENT_RE.search(f"{f.label} {f.option}"):
+                if (
+                    f.type == "checkbox" and CONSENT_RE.search(f"{f.label} {f.option}")
+                ) or LEGAL_RE.search(f.label):
                     done_groups.add(key)
                     if f.required:  # the bot never agrees to terms: the user must tick it
                         result.unanswered.append(
