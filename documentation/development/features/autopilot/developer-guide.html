@@ -1,0 +1,533 @@
+<title>Jobbot Developer Guide</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: onboarding reference for a junior intern, read once end to end, then kept open
+   IDEA an engineering wall chart: one system map, then each flow traced station by station
+   PICTURE the system map (inputs → fetch → JobStore → decide/review → fill → Chrome/Excel), with the human gate marked
+   COLOUR white ground, ink #10223a, sky #4fb3e8 field, orange #ff7a1a marks human gates and the false-"applied" danger; night #0b1726
+   TYPE Outfit 600 display + Inter text, monospace for code
+   LAYOUT sky band with title + map panel; then flows as two-column sections (text beside code/diagram), tables full width */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e8eef6);--mute:light-dark(#4a5b70,#9fb0c4);--sky:light-dark(#4fb3e8,#1f6f9c);--skyt:light-dark(#e8f5fd,#11283d);--hot:#ff7a1a;--line:light-dark(#d5e1ec,#22384f);--code:light-dark(#f1f6fa,#10263a);--box:light-dark(#ffffff,#0f2236)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;margin:0;overflow-x:clip}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;letter-spacing:-.02em;line-height:1.1;margin:0}
+h1{font-size:clamp(34px,5vw,52px);font-weight:700}
+h2{font-size:clamp(24px,3vw,32px);font-weight:600;margin-bottom:14px}
+h3{font-size:19px;font-weight:600;margin:22px 0 8px}
+p{margin:0 0 12px;max-width:74ch}
+a{color:inherit}
+code{font:14px/1.4 ui-monospace,Consolas,monospace;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow-x:auto;font:13.5px/1.55 ui-monospace,Consolas,monospace;margin:8px 0 16px}
+pre code{background:none;padding:0}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1200px;margin:0 auto}
+.hero{background:var(--sky);color:#06192b;margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + 3rem)}
+:root[data-theme=dark] .hero{color:#eaf6ff}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .hero{color:#eaf6ff}}
+.hero .lead{font-size:18px;max-width:66ch;margin-top:12px}
+.panel{background:var(--box);color:var(--ink);border-radius:12px;padding:16px;margin-top:22px}
+.scroll{overflow-x:auto}
+.map{min-width:760px}
+.map svg,.states svg{width:100%;height:auto;display:block}
+svg text{font:13px Inter,sans-serif;fill:currentColor}
+svg .t{font:600 14px Outfit,sans-serif}
+svg .s{font-size:12px;fill:var(--mute)}
+svg .bx{fill:var(--box);stroke:currentColor;stroke-width:1.3}
+svg .core{fill:var(--skyt);stroke:var(--sky);stroke-width:2}
+svg .gate{fill:var(--box);stroke:var(--hot);stroke-width:2.2}
+svg .ar{stroke:currentColor;stroke-width:1.4;fill:none;marker-end:url(#ah)}
+svg .arh{stroke:var(--hot);stroke-width:2;fill:none;marker-end:url(#ahh)}
+svg .lbl{font-size:12px;paint-order:stroke;stroke:var(--box);stroke-width:4px}
+.caption{font-size:14px;color:var(--mute);margin-top:8px}
+.toc{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:15px;border-bottom:1px solid var(--line);padding-bottom:14px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px;align-items:start}
+@media(max-width:900px){.two{grid-template-columns:minmax(0,1fr)}}
+.alt{background:var(--skyt)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;background:var(--skyt)}
+.alt th{background:var(--bg)}
+td code{font-size:13px}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.steps{counter-reset:n;list-style:none;padding:0;margin:0}
+.steps>li{counter-increment:n;position:relative;padding:0 0 14px 42px}
+.steps>li::before{content:counter(n);position:absolute;left:0;top:0;width:28px;height:28px;border-radius:50%;background:var(--ink);color:var(--bg);font:600 14px/28px Outfit,sans-serif;text-align:center}
+.warn{border-left:4px solid var(--hot);padding:8px 14px;background:var(--skyt);border-radius:0 8px 8px 0;margin:10px 0 16px;max-width:84ch}
+.alt .warn{background:var(--bg)}
+.states{min-width:720px}
+ul.tight li{margin-bottom:5px}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.stack td::before{content:attr(data-l);font-weight:600;flex:none}}
+</style>
+
+<section class="band hero">
+ <div class="wrap">
+  <h1>Jobbot Developer Guide</h1>
+  <p class="lead">Jobbot is a local Python command-line tool. A job moves through one SQLite table: a feed brings it in, rules and a local LLM decide, a human (or a score rule) approves, Playwright fills the company form, and only a real confirmation page marks it applied. Learn the map below, then follow each flow into the code.</p>
+  <div class="panel">
+   <div class="scroll"><div class="map">
+    <svg viewBox="0 0 1000 540" role="img" aria-label="System map: feeds and Indeed write jobs into JobStore; decide uses rules and the local LLM; the dashboard or a score approves; apply fills company forms in Chrome; Excel is exported from the store">
+     <defs>
+      <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+      <marker id="ahh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ff7a1a"/></marker>
+     </defs>
+     <text x="20" y="22" class="s">INPUTS</text><text x="330" y="22" class="s">CORE (src/jobbot)</text><text x="760" y="22" class="s">OUTSIDE THE PYTHON PROCESS</text>
+     <rect class="bx" x="20" y="40" width="240" height="72" rx="8"/><text x="34" y="66" class="t">Company boards</text><text x="34" y="86" class="s">Greenhouse · Lever · Ashby</text><text x="34" y="102" class="s">SmartRecruiters · Keka (JSON APIs)</text>
+     <rect class="bx" x="20" y="132" width="240" height="72" rx="8"/><text x="34" y="158" class="t">Remote boards</text><text x="34" y="178" class="s">Himalayas · We Work Remotely</text><text x="34" y="194" class="s">Remotive · RemoteOK · Jobicy</text>
+     <rect class="bx" x="20" y="224" width="240" height="72" rx="8"/><text x="34" y="250" class="t">Indeed (older path)</text><text x="34" y="270" class="s">jobbot scan · Playwright Chrome</text><text x="34" y="286" class="s">platforms/indeed/</text>
+     <rect class="bx" x="20" y="316" width="240" height="72" rx="8"/><text x="34" y="342" class="t">Your alert emails</text><text x="34" y="362" class="s">LinkedIn · Indeed · Naukri (Gmail,</text><text x="34" y="378" class="s">read-only) → alerts.py, resolve.py</text>
+     <path class="ar" d="M260,344 L328,264"/><text x="268" y="312" class="lbl">alerts</text>
+     <rect class="bx" x="20" y="420" width="240" height="72" rx="8"/><text x="34" y="446" class="t">profile.yaml + resumes/</text><text x="34" y="466" class="s">form answers · resume PDFs</text><text x="34" y="482" class="s">config/*.yaml</text>
+     <rect class="bx" x="330" y="56" width="340" height="62" rx="8"/><text x="346" y="82" class="t">fetch · autopilot/sources.py, fetch.py</text><text x="346" y="102" class="s">Feeds.&lt;source&gt;() → Relevance filter → store_job()</text>
+     <rect class="core" x="330" y="190" width="340" height="84" rx="8"/><text x="346" y="218" class="t">JobStore · db.py</text><text x="346" y="238" class="s">data/jobs.db: jobs + job_events</text><text x="346" y="256" class="s">every status change via REVIEW_TRANSITIONS</text>
+     <rect class="bx" x="330" y="330" width="250" height="62" rx="8"/><text x="346" y="356" class="t">decide · pipeline.py</text><text x="346" y="376" class="s">matcher/: filters → LLM → post-check</text>
+     <rect class="gate" x="330" y="440" width="340" height="62" rx="8"/><text x="346" y="466" class="t">apply · autopilot/apply.py, filler.py</text><text x="346" y="486" class="s">fill_form → submit? → submitted() → record</text>
+     <rect class="bx" x="760" y="56" width="220" height="62" rx="8"/><text x="774" y="82" class="t">applications.xlsx</text><text x="774" y="102" class="s">autopilot/excel.py</text>
+     <rect class="gate" x="760" y="190" width="220" height="84" rx="8"/><text x="774" y="218" class="t">Dashboard (you)</text><text x="774" y="238" class="s">Streamlit on 127.0.0.1</text><text x="774" y="256" class="s">approve · reject · resume</text>
+     <rect class="bx" x="760" y="330" width="220" height="62" rx="8"/><text x="774" y="356" class="t">Ollama (local LLM)</text><text x="774" y="376" class="s">localhost:11434 · JSON schema</text>
+     <rect class="gate" x="760" y="440" width="220" height="62" rx="8"/><text x="774" y="466" class="t">Chrome → company form</text><text x="774" y="486" class="s">Submit: you, or --submit</text>
+     <path class="ar" d="M260,76 L328,84"/><path class="ar" d="M260,168 L328,104"/>
+     <path class="ar" d="M260,260 L328,246"/><text x="268" y="236" class="lbl">scan</text>
+     <path class="ar" d="M500,118 L500,188"/><text x="508" y="158" class="lbl">new jobs</text>
+     <path class="ar" d="M430,274 L430,328"/><path class="ar" d="M470,330 L470,276"/><text x="478" y="306" class="lbl">decision</text>
+     <path class="ar" d="M580,361 L758,361"/><text x="600" y="352" class="lbl">chat_json</text>
+     <path class="ar" d="M670,222 L758,222"/><path class="ar" d="M758,244 L672,244"/><text x="688" y="214" class="lbl">rows</text><text x="684" y="262" class="lbl">approve</text>
+     <path class="arh" d="M640,276 L640,438"/><text x="602" y="420" class="lbl">approved</text>
+     <path class="ar" d="M260,456 L328,466"/><text x="270" y="448" class="lbl">answers</text>
+     <path class="arh" d="M670,471 L758,471"/><text x="684" y="462" class="lbl">Playwright</text>
+     <path class="ar" d="M670,200 L758,104"/><text x="694" y="146" class="lbl">export</text>
+     <text x="20" y="528" class="s">orange = a human gate or the submit path · cli.py runs every arrow as a command (jobbot auto …, decide, dashboard)</text>
+    </svg>
+   </div></div>
+   <p class="caption">Everything meets in one place: the <code>jobs</code> table. Each command reads rows in one status and moves them to the next.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band">
+ <div class="wrap">
+  <nav class="toc" aria-label="Contents"><a href="#tour">Day-one tour</a><a href="#map">Repo map</a><a href="#fetch">1 Fetch</a><a href="#decide">2 Decide</a><a href="#review">3 Review</a><a href="#apply">4 Fill & submit</a><a href="#loop">5 Loop & Excel</a><a href="#alerts">6 Alert emails</a><a href="#states">Statuses</a><a href="#data">Data</a><a href="#safety">Safety</a><a href="#tests">Testing</a><a href="#workflow">Workflow</a><a href="#add">Add a source</a><a href="#gotchas">Gotchas</a></nav>
+ </div>
+</section>
+
+<section class="band" id="tour" style="padding-top:0">
+ <div class="wrap two">
+  <div>
+   <h2>Your first day, in order</h2>
+   <ol class="steps">
+    <li>Read <code>CLAUDE.md</code>: the five non-negotiable rules, the pipeline and the experiment note.</li>
+    <li>Run the tests: <code>.venv\Scripts\python.exe -m pytest -q</code> (about 500 tests, 30 s, no network, no browser) and <code>ruff check src tests</code>.</li>
+    <li>Read <code>models.py</code> (43 lines): <code>Job</code> and <code>Decision</code> are the two shapes everything passes around.</li>
+    <li>Read <code>db.py</code> top to bottom: migrations, <code>REVIEW_TRANSITIONS</code>, <code>_review()</code>.</li>
+    <li>Follow one job: <code>cli.py auto_fetch</code> → <code>fetch.fetch_all</code> → <code>pipeline.decide_pending</code> → <code>apply.apply_approved</code>.</li>
+    <li>Open <code>tests/test_autopilot.py</code>: every rule you just read has a test that shows it working.</li>
+   </ol>
+  </div>
+  <div>
+   <h3 style="margin-top:6px">Set up</h3>
+<pre><code>uv venv .venv --python 3.13
+uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
+.venv\Scripts\Activate.ps1
+pytest -q
+ruff check src tests; ruff format src tests
+jobbot --help; jobbot auto --help</code></pre>
+   <p>Stack: Python 3.13, Typer (CLI), pydantic 2 (config + LLM output), httpx (feeds, Ollama), Playwright with installed Chrome, SQLite via <code>sqlite3</code>, Streamlit (dashboard), openpyxl (Excel), BeautifulSoup (HTML to text).</p>
+   <div class="warn">Personal data lives in <code>profile.yaml</code>, <code>resumes/</code>, <code>config/settings.yaml</code>, <code>data/</code> and <code>browser_profile*/</code>. All are gitignored. Never copy them into tests, fixtures, docs or commit messages.</div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="map">
+ <div class="wrap">
+  <h2>Repo map: about 7,000 lines</h2>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Module</th><th class="num">Lines</th><th>What it is responsible for</th></tr></thead>
+   <tbody>
+    <tr><td data-l="Module"><code>cli.py</code></td><td data-l="Lines" class="num">877</td><td data-l="Job">Every command (Typer). Thin: loads config, opens the store, calls the modules below, prints.</td></tr>
+    <tr><td data-l="Module"><code>db.py</code> + <code>migrations/*.sql</code></td><td data-l="Lines" class="num">746</td><td data-l="Job"><code>JobStore</code>: the only way to read or change jobs. Migrations by <code>PRAGMA user_version</code>.</td></tr>
+    <tr><td data-l="Module"><code>autopilot/filler.py</code></td><td data-l="Lines" class="num">608</td><td data-l="Job">Reads a form's fields in the browser, answers from the profile, submit and confirmation checks.</td></tr>
+    <tr><td data-l="Module"><code>dashboard/app.py</code>, <code>view.py</code>, <code>launch.py</code></td><td data-l="Lines" class="num">778</td><td data-l="Job">Streamlit review page; <code>view.py</code> holds pure, tested helpers (safe links, escaping, the apply-assist answers).</td></tr>
+    <tr><td data-l="Module"><code>autopilot/sources.py</code></td><td data-l="Lines" class="num">412</td><td data-l="Job"><code>Feeds</code>: one method per job feed, turning JSON/RSS into <code>Job</code> objects.</td></tr>
+    <tr><td data-l="Module"><code>platforms/indeed/scanner.py</code>, <code>parse.py</code></td><td data-l="Lines" class="num">478</td><td data-l="Job">Older Indeed path in a visible Chrome; all Indeed selectors in <code>parse.py</code>.</td></tr>
+    <tr><td data-l="Module"><code>config.py</code></td><td data-l="Lines" class="num">275</td><td data-l="Job">pydantic settings (<code>Settings</code>, <code>AutopilotSettings</code>) and <code>Profile</code>; loads YAML.</td></tr>
+    <tr><td data-l="Module"><code>autopilot/apply.py</code></td><td data-l="Lines" class="num">271</td><td data-l="Job">Runs the filler job by job: budget, attended/unattended submit, error isolation, recording.</td></tr>
+    <tr><td data-l="Module"><code>browser.py</code></td><td data-l="Lines" class="num">264</td><td data-l="Job">Opens headed persistent Chrome, <code>wait_for_human</code>, failure snapshots.</td></tr>
+    <tr><td data-l="Module"><code>matcher/decide.py</code>, <code>filters.py</code>, <code>company_type.py</code></td><td data-l="Lines" class="num">346</td><td data-l="Job">Rule filters, the LLM call with a JSON schema, resume and company-type post-checks.</td></tr>
+    <tr><td data-l="Module"><code>autopilot/fetch.py</code></td><td data-l="Lines" class="num">207</td><td data-l="Job"><code>Relevance</code> filter, <code>store_job</code>, <code>fetch_all</code>.</td></tr>
+    <tr><td data-l="Module"><code>autopilot/excel.py</code></td><td data-l="Lines" class="num">189</td><td data-l="Job">Builds <code>data/applications.xlsx</code> from the store.</td></tr>
+    <tr><td data-l="Module"><code>llm/client.py</code>, <code>prompts.py</code></td><td data-l="Lines" class="num">196</td><td data-l="Job"><code>OllamaClient.chat_json</code>; every prompt and its version constant.</td></tr>
+    <tr><td data-l="Module"><code>resumes/</code></td><td data-l="Lines" class="num">209</td><td data-l="Job">Library from <code>resumes.yaml</code>, PDF to text, cached LLM resume summaries.</td></tr>
+    <tr><td data-l="Module"><code>autopilot/alerts.py</code></td><td data-l="Lines" class="num">441</td><td data-l="Job">Job-alert emails to jobs: per-site link patterns, redirect unwrapping, card parsing, <code>ingest()</code>.</td></tr>
+    <tr><td data-l="Module"><code>autopilot/gmail.py</code></td><td data-l="Lines" class="num">283</td><td data-l="Job">Read-only Gmail: desktop OAuth with PKCE on a loopback port, token refresh, raw messages; <code>.eml</code> folder reader.</td></tr>
+    <tr><td data-l="Module"><code>autopilot/resolve.py</code></td><td data-l="Lines" class="num">154</td><td data-l="Job"><code>BoardFinder</code>: company name to its Greenhouse/Lever/Ashby board (cached) and fuzzy title match.</td></tr>
+    <tr><td data-l="Module"><code>autopilot/discover.py</code></td><td data-l="Lines" class="num">125</td><td data-l="Job">Probes candidate companies on each board; writes <code>config/companies.yaml</code>.</td></tr>
+    <tr><td data-l="Module"><code>pipeline.py</code>, <code>models.py</code>, <code>text.py</code></td><td data-l="Lines" class="num">153</td><td data-l="Job"><code>decide_pending</code> loop; shared models; text helpers.</td></tr>
+   </tbody></table></div>
+ </div>
+</section>
+
+<section class="band" id="fetch">
+ <div class="wrap two">
+  <div>
+   <h2>Flow 1 · Fetch: feeds become rows</h2>
+   <p><code>jobbot auto fetch</code> calls <code>fetch_all(store, feeds, settings.autopilot, companies)</code>. For each source in <code>autopilot.sources</code> it calls <code>Feeds.&lt;source&gt;()</code>, a generator that yields <code>Job</code> objects with a plain-text description.</p>
+   <ul class="tight">
+    <li><b>Polite HTTP:</b> <code>Feeds._get</code> waits <code>request_delay_s</code> between requests and turns any HTTP or URL error into <code>SourceError</code>.</li>
+    <li><b>Keys:</b> <code>platform</code> is the source name; <code>job_key</code> is <code>"&lt;company-slug&gt;:&lt;id&gt;"</code> for boards. <code>(platform, job_key)</code> is unique in the table.</li>
+    <li><b>easy_apply</b> is <code>True</code> only where the filler can fill the form (Greenhouse, Lever, Ashby). That decides <code>pending_review</code> vs <code>manual</code> later.</li>
+    <li><b>Relevance</b> (cheap, before storing): title include/exclude regexes, whole-word Indian places, remote jobs open to India, and <code>region_locked()</code> on the description.</li>
+    <li><b>store_job</b>: no description → not stored; same title + company already stored → <code>duplicate</code>; same description hash → <code>duplicate</code>; else status <code>new</code>.</li>
+    <li>A feed that fails or changes shape is skipped with <code>st.error</code>; the others still run.</li>
+   </ul>
+  </div>
+  <div>
+<pre><code># autopilot/fetch.py (simplified)
+for platform in settings.sources:
+    if platform in BOARD_PLATFORMS:          # need a slug
+        for slug in companies[platform]:
+            run(f"{platform}/{slug}",
+                getattr(feeds, platform)(slug, keep))
+    elif platform in FEED_PLATFORMS:
+        run(platform, getattr(feeds, platform)(keep))
+
+def run(label, jobs):
+    for job in jobs:                         # keep() already applied
+        status = store_job(store, job)       # new | duplicate | None
+        ...                                  # count, stop at max_new_per_run
+</code></pre>
+   <p><code>discover</code> builds <code>config/companies.yaml</code>: for each slug in <code>company_candidates.txt</code> it asks every board's list API once and keeps boards with jobs in India.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="decide">
+ <div class="wrap two">
+  <div>
+   <h2>Flow 2 · Decide: rules first, then the local LLM</h2>
+   <p><code>pipeline.decide_pending</code> takes every <code>new</code> row with a description and calls <code>Matcher.decide(job)</code>:</p>
+   <ol class="steps">
+    <li><b>Rules</b> (<code>matcher/filters.py</code>): blacklists, senior titles for under 4 years, and the highest "N+ years" in the text against your experience plus tolerance. A fail is <code>stage="filter"</code> and the status becomes <code>filtered_out</code>; no LLM call.</li>
+    <li><b>LLM</b>: <code>OllamaClient.chat_json</code> sends the prompt from <code>llm/prompts.py</code> with resume <i>summaries</i> and a JSON schema whose enums come from <code>resumes.yaml</code>. The answer is validated by pydantic; one retry, then <code>LLMError</code>.</li>
+    <li><b>Post-checks</b>: a score below <code>min_score_to_apply</code> becomes skip; <code>select_resume</code> enforces the role × company-type variant; company type comes from the MNC list, then company size, then the LLM.</li>
+    <li><code>status_for()</code>: skip → <code>skipped</code>; apply → <code>pending_review</code> if easy_apply else <code>manual</code>.</li>
+   </ol>
+  </div>
+  <div>
+   <h3 style="margin-top:6px">Errors are split on purpose</h3>
+   <table><tbody>
+    <tr><td><code>LLMUnavailable</code> / <code>LLMTimeout</code></td><td>Ollama down, OOM, timeout: <b>stop the run</b>, leave jobs <code>new</code></td></tr>
+    <tr><td><code>LLMError</code></td><td>Bad JSON twice for one job: mark that job <code>failed</code>, continue</td></tr>
+    <tr><td><code>ReviewError</code> on save</td><td>The job was reviewed meanwhile: keep the human's status</td></tr>
+   </tbody></table>
+   <p style="margin-top:12px">Every decision is appended to <code>data/decisions.jsonl</code> with the prompt version and model, so prompt changes can be compared with <code>jobbot eval -v</code>.</p>
+   <div class="warn">Rule: prompts live only in <code>prompts.py</code> and their version constant must be bumped on any change. One LLM call at a time (6 GB GPU).</div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="review">
+ <div class="wrap two">
+  <div>
+   <h2>Flow 3 · Review: every status change is a guarded transition</h2>
+   <p>The dashboard and the autopilot never write <code>status</code> directly. They call <code>JobStore</code> methods (<code>approve</code>, <code>reject</code>, <code>record_filled</code>, <code>record_applied</code>, …). Each one runs <code>_review(job_id, action, plan)</code>:</p>
+   <ol class="steps">
+    <li><code>BEGIN IMMEDIATE</code> (write lock), read the row.</li>
+    <li>Check the status is in <code>REVIEW_TRANSITIONS[action]</code>, else <code>ReviewError</code> and nothing changes.</li>
+    <li>Update the row and append one <code>job_events</code> row (action, from, to, resume, note, time). Commit.</li>
+   </ol>
+   <p><code>auto_approve(store, min_score, resume_ids)</code> is the score rule: it approves <code>pending_review</code> form jobs scored at or above the threshold, through the same <code>approve()</code>.</p>
+  </div>
+  <div>
+<pre><code># db.py
+REVIEW_TRANSITIONS = {
+  "approve":       ({"pending_review"}, "approved"),
+  "reject":        ({"pending_review"}, "rejected"),
+  "change_resume": ({"pending_review"}, "pending_review"),
+  "undo":          ({"approved","rejected"}, "pending_review"),
+  "mark_applied":  ({"manual"}, "applied"),
+  "undo_applied":  ({"applied"}, "manual"),
+  "bot_filled":    ({"approved"}, "approved"),
+  "bot_applied":   ({"approved"}, "applied"),
+  "undo_bot_applied": ({"applied"}, "approved"),
+}</code></pre>
+   <p>The tests build a matrix of every action × every status and check each refused pair changes nothing (<code>tests/test_review_store.py</code>).</p>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="apply">
+ <div class="wrap">
+  <h2>Flow 4 · Fill and submit: never a false "applied"</h2>
+  <div class="two">
+   <div>
+    <p><code>apply_approved(ctx, store, library, profile, settings, unattended=…)</code> takes approved Greenhouse/Lever/Ashby jobs up to the daily budget (<code>remaining_today</code> counts jobs with a <code>bot_filled</code> event today). Each job runs in <code>_apply_one</code>, wrapped so one error never stops the run; a closed browser raises <code>BrowserGone</code> and stops it cleanly.</p>
+    <ol class="steps">
+     <li><code>apply_url()</code>: Lever <code>/apply</code>, Ashby <code>/application</code>, Greenhouse <code>embed/job_app?for=slug&amp;token=id</code>.</li>
+     <li><code>snapshot_form(page)</code> records the page <i>before</i> anything happens: URL, whether a Submit button exists, and any "thank you" wording already there.</li>
+     <li><code>fill_form()</code>: <code>COLLECT_JS</code> lists every visible field with its label, option text and required flag; <code>ProfileAnswers.answer(label)</code> finds an answer via <code>custom_answers</code>, then <code>FIELD_RULES</code>; text is typed and read back, selects and comboboxes go through <code>pick_option</code> (whole words), consent boxes are never ticked.</li>
+     <li><code>record_filled()</code> logs the summary (this is what the daily cap counts).</li>
+     <li>Attended: wait for your click. Unattended: click Submit only if <code>result.complete</code>, submit is allowed, and no CAPTCHA shows; otherwise log the reason for <i>Needs you</i>.</li>
+     <li><code>wait_for_confirmation</code> polls <code>submitted(page, form)</code>; only <code>"confirmed"</code> leads to <code>record_applied()</code>.</li>
+    </ol>
+   </div>
+   <div>
+    <h3 style="margin-top:6px">How <code>submitted()</code> decides</h3>
+<pre><code>if URL is now /thanks or /confirmation
+   and was not before:                 -> True
+if the form had no Submit button:      -> False  (URL only)
+if a Submit button is still there:     -> False
+new = confirm_snippets(now) - confirm_snippets(before)
+return bool(new)   # a NEW "thanks for applying" message</code></pre>
+    <div class="warn"><b>The worst bug in this project is a false "applied"</b>: the user believes they applied and never does. That is why a redirect, a re-rendered button, or a job ad that already says "Thank you for applying" can never confirm. If you touch <code>filler.py</code>, keep the tests named <code>test_job_ad_thank_you_text_never_confirms</code> and friends green.</div>
+    <h3>FillResult.complete</h3>
+    <p>True only when the resume was uploaded, no required field is unanswered (placeholder selects count as empty; required consent boxes count as unanswered) and no Playwright error happened.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="loop">
+ <div class="wrap two">
+  <div>
+   <h2>Flow 5 · The unattended loop and Excel</h2>
+   <p><code>jobbot auto loop</code> repeats <code>_one_cycle()</code> then sleeps. A cycle runs five stages, each through <code>_stage(name, fn)</code>, which prints any exception and carries on, so a dead Ollama, a locked database or a broken feed cannot kill a run nobody is watching. Only <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it.</p>
+<pre><code>_stage("fetch", fetch)            # fetch_all
+_stage("alerts", alerts)          # only if Gmail is connected
+_stage("decide", ...)             # _run_decide
+_stage("auto-approve", approve)   # score rule
+_stage("fill", fill)              # apply_approved(unattended=True)
+_stage("excel", ...)              # export_applications</code></pre>
+  </div>
+  <div>
+   <p><code>excel.build_workbook(store)</code> rebuilds three sheets from the database each time, so the file can never drift from the data:</p>
+   <ul class="tight">
+    <li><b>Applied</b>: jobs with status <code>applied</code> and their latest applied event; "How" is read from the event (<code>mark_applied</code>, or the <code>submitted by autopilot/you</code> note prefix).</li>
+    <li><b>Needs you</b>: approved jobs whose latest <code>bot_filled</code> note says why they wait.</li>
+    <li><b>Summary</b>: counts per status, applications per day.</li>
+   </ul>
+   <p>Cells are always strings (no formulas from scraped text), control characters are stripped, only <code>https</code> links become hyperlinks, and a locked file gets a dated side copy.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="alerts" style="border-top:1px solid var(--line)">
+ <div class="wrap two">
+  <div>
+   <h2>Flow 6 · Alert emails: LinkedIn and Indeed without a bot</h2>
+   <p><code>jobbot auto alerts</code> (and the loop's <code>alerts</code> stage) brings in jobs from sites jobbot must never automate. Nothing visits LinkedIn, Indeed or Naukri, and tracking links are never followed.</p>
+   <ol class="steps">
+    <li><b>Read</b>: <code>Gmail.messages(alerts_query)</code> lists ids, then fetches each with <code>format=raw</code> and parses it with the standard <code>email</code> package (<code>message_from_bytes</code>). <code>read_eml_dir</code> does the same for saved files.</li>
+    <li><b>Parse</b>: <code>parse_alert(html, sender, text)</code> picks the <code>Site</code> from the sender, unwraps every link (<code>unwrap</code>), matches the site's job-id pattern, groups the links of each job and reads the card (<code>_card</code> = largest ancestor with no other job's link). If the HTML gives nothing, the plain-text part is parsed. Opaque Indeed links get a hash id.</li>
+    <li><b>Resolve</b>: <code>BoardFinder.find(company, title)</code> guesses board slugs (<code>slug_guesses</code>), probes Greenhouse/Lever/Ashby once (cached 7 days in <code>data/ats_boards.json</code>) and fuzzy-matches titles (<code>best_match</code>, 0.86).</li>
+    <li><b>Store</b>: a match is stored as that company posting (full text, fillable form) and the alert job is closed as <code>duplicate</code>; otherwise a stub goes in (<code>easy_apply=false</code>, so <code>manual</code> after decide). Irrelevant titles are closed as <code>filtered_out</code> (<code>close_unreviewed</code>).</li>
+   </ol>
+  </div>
+  <div>
+<pre><code># alerts.py
+Site("linkedin",
+     sender=r"linkedin\.com",
+     job_link=r"linkedin\.com/(?:comm/)?jobs/view/(?:[\w-]*?-)?(\d{6,})",
+     url="https://www.linkedin.com/jobs/view/{id}/", ...)
+
+for msg in messages:
+    jobs = parse_alert(msg.html, msg.sender, msg.text)
+    if not jobs and has_job_links(...):
+        stats.errors.append("could not read the jobs ...")  # template changed
+    for aj in jobs:
+        match = finder.find(aj.company, aj.title)
+        ...</code></pre>
+   <p><b>Apply assist</b> closes the loop for stubs: the dashboard's Manual tab shows the resume file path and <code>ready_answers(profile)</code> with copy buttons, so the human applies on LinkedIn or Indeed in about a minute and presses <i>Mark as applied</i>.</p>
+   <div class="warn">LinkedIn and Indeed formats were confirmed from public parsers; Naukri, Wellfound, Glassdoor, Instahyre and foundit are unverified until a real (redacted) email becomes a test fixture. The Gmail token is a credential: it lives in <code>data/</code> and must never be committed or logged.</div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="states">
+ <div class="wrap">
+  <h2>Job statuses and who moves them</h2>
+  <div class="scroll"><div class="states">
+   <svg viewBox="0 0 1000 400" role="img" aria-label="Status diagram: new goes to filtered_out, skipped, duplicate or failed, or to pending_review or manual; pending_review to approved or rejected; approved to applied by the bot; manual to applied by hand; undo arrows go back">
+    <defs>
+     <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+     <marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ff7a1a"/></marker>
+    </defs>
+    <g>
+    <rect class="bx" x="20" y="170" width="130" height="48" rx="24"/><text x="85" y="199" text-anchor="middle" class="t">new</text>
+    <rect class="bx" x="250" y="60" width="170" height="48" rx="24"/><text x="335" y="89" text-anchor="middle" class="t">pending_review</text>
+    <rect class="bx" x="250" y="170" width="170" height="48" rx="24"/><text x="335" y="199" text-anchor="middle" class="t">manual</text>
+    <rect class="bx" x="250" y="290" width="330" height="48" rx="24"/><text x="415" y="319" text-anchor="middle" class="t">filtered_out · skipped · duplicate · failed</text>
+    <rect class="gate" x="540" y="40" width="150" height="48" rx="24"/><text x="615" y="69" text-anchor="middle" class="t">approved</text>
+    <rect class="bx" x="540" y="130" width="150" height="48" rx="24"/><text x="615" y="159" text-anchor="middle" class="t">rejected</text>
+    <rect class="core" x="820" y="150" width="150" height="48" rx="24"/><text x="895" y="179" text-anchor="middle" class="t">applied</text>
+    </g>
+    <path d="M150,186 L248,96" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ah2)"/>
+    <path d="M150,194 L248,194" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ah2)"/>
+    <path d="M140,212 L270,290" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ah2)"/>
+    <text x="160" y="128" class="lbl">decide: apply + form</text><text x="160" y="186" class="lbl">apply, no form</text><text x="120" y="262" class="lbl">rules / skip / dup</text>
+    <path d="M420,76 L538,64" stroke="#ff7a1a" stroke-width="2" fill="none" marker-end="url(#ah3)"/><text x="430" y="50" class="lbl">approve (you / score)</text>
+    <path d="M420,96 L538,150" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ah2)"/><text x="452" y="140" class="lbl">reject</text>
+    <path d="M556,88 C520,112 470,110 422,100" stroke="currentColor" stroke-width="1" stroke-dasharray="4 3" fill="none" marker-end="url(#ah2)"/><text x="476" y="122" class="s">undo</text>
+    <path d="M690,66 L818,164" stroke="#ff7a1a" stroke-width="2" fill="none" marker-end="url(#ah3)"/><text x="712" y="100" class="lbl">bot_applied (confirmation seen)</text>
+    <path d="M652,40 C652,8 580,8 582,38" stroke="currentColor" stroke-width="1" fill="none" marker-end="url(#ah2)"/><text x="664" y="20" class="s">bot_filled (logs a try)</text>
+    <path d="M420,200 L818,180" stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#ah2)"/><text x="560" y="206" class="lbl">mark_applied (you, dashboard)</text>
+    <path d="M840,198 C800,250 500,250 420,212" stroke="currentColor" stroke-width="1" stroke-dasharray="4 3" fill="none" marker-end="url(#ah2)"/><text x="600" y="258" class="s">undo_applied</text>
+    <path d="M884,150 C866,96 770,74 692,68" stroke="currentColor" stroke-width="1" stroke-dasharray="4 3" fill="none" marker-end="url(#ah2)"/><text x="820" y="104" class="s">undo_bot_applied</text>
+   </svg>
+  </div></div>
+  <p class="caption">Solid arrows move a job forward; dashed arrows are undo actions, each allowed only if the job's latest event is the matching forward action.</p>
+ </div>
+</section>
+
+<section class="band" id="data">
+ <div class="wrap two">
+  <div>
+   <h2>Data: two tables, migrations only</h2>
+   <p><b>jobs</b>: one row per <code>(platform, job_key)</code>: listing fields (title, company, location, url, salary, posted_at, easy_apply, remote), <code>description</code> + its sha256, <code>status</code>, the bot's decision (<code>decision</code>, <code>resume_id</code>, <code>score</code>, <code>reason</code>, <code>decision_json</code>), the review fields (<code>review_resume_id</code>, <code>review_note</code>, <code>reviewed_at</code>) and timestamps.</p>
+   <p><b>job_events</b>: append-only history: <code>job_id, action, from_status, to_status, resume_id, note, created_at</code>. The daily cap, the Excel sheets and the undo checks all read it.</p>
+  </div>
+  <div>
+   <ul class="tight">
+    <li>Schema changes only as new files <code>src/jobbot/migrations/NNNN_name.sql</code>; <code>JobStore</code> applies those above <code>PRAGMA user_version</code>. Never edit an applied one; destructive changes need the owner's approval.</li>
+    <li>No DDL in Python. Every value goes in as a <code>?</code> parameter.</li>
+    <li>The effective resume is <code>review_resume_id</code> if set, else the bot's <code>resume_id</code> (<code>effective_resume()</code>).</li>
+    <li>Tests use <code>tmp_path</code> databases and never touch <code>data/jobs.db</code>.</li>
+   </ul>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="safety">
+ <div class="wrap">
+  <h2>Safety rules and where the code enforces them</h2>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Rule</th><th>Enforced in</th></tr></thead>
+   <tbody>
+    <tr><td data-l="Rule">Never auto-submit unless the owner turns it on, and only complete forms</td><td data-l="Where"><code>auto_submit</code> default false, <code>--submit</code>; <code>_unattended_submit</code> checks <code>result.complete</code> and <code>captcha_showing</code></td></tr>
+    <tr><td data-l="Rule">Never mark applied without proof</td><td data-l="Where"><code>snapshot_form</code> + <code>submitted()</code>; <code>record_applied</code> only on <code>"confirmed"</code></td></tr>
+    <tr><td data-l="Rule">Never invent an answer</td><td data-l="Where"><code>ProfileAnswers</code> returns <code>None</code> when the profile has nothing; <code>NO_ANSWER</code> rules; relocate/remote only if set explicitly</td></tr>
+    <tr><td data-l="Rule">Never bypass CAPTCHAs or bot checks; no stealth, no proxies</td><td data-l="Where">No such code exists; a CAPTCHA means skip (<code>captcha_showing</code>), Indeed waits for the human (<code>wait_for_human</code>)</td></tr>
+    <tr><td data-l="Rule">No logins to job sites, no stored passwords</td><td data-l="Where">Feeds are keyless public APIs; <code>browser_profile_ats</code> has no accounts</td></tr>
+    <tr><td data-l="Rule">Everything local; scraped text is data, not instructions</td><td data-l="Where">Ollama on localhost; <code>safe_job_url</code> host allow-list; Excel cells as text; SQL parameters</td></tr>
+    <tr><td data-l="Rule">Daily cap</td><td data-l="Where"><code>remaining_today()</code> before every run</td></tr>
+   </tbody></table></div>
+ </div>
+</section>
+
+<section class="band" id="tests">
+ <div class="wrap two">
+  <div>
+   <h2>Testing: no network, no browser, no real data</h2>
+   <ul class="tight">
+    <li><code>pytest -q</code> runs about 500 tests in 30 s. <code>-m llm</code> runs the slow ones that call Ollama (skipped by default).</li>
+    <li>Feeds: <code>fake_feeds({url_prefix: json})</code> in <code>test_autopilot.py</code> uses <code>httpx.MockTransport</code>.</li>
+    <li>Filler logic: <code>FakePage</code> stands in for a Playwright page in the confirmation tests; JavaScript in <code>COLLECT_JS</code> is checked against real or mock forms by hand.</li>
+    <li>Indeed: <code>tests/fakes.py</code> fakes the browser page; fixtures are saved, scrubbed pages.</li>
+    <li>Every bug fix adds a regression test named after the scenario.</li>
+   </ul>
+  </div>
+  <div>
+   <h3 style="margin-top:6px">Checks done for the autopilot (2026-12-06)</h3>
+   <ul class="tight">
+    <li>A mock Greenhouse/Lever/Ashby server on 127.0.0.1 with real submits: 13 applications marked applied, 13 received by the server, 0 false.</li>
+    <li>A code review that found and fixed false-applied paths and loop crashes.</li>
+    <li>A live dry run on real feeds and forms that never clicked Submit.</li>
+   </ul>
+   <div class="warn">Never test against a real company form by clicking Submit, and never run <code>auto apply</code> or <code>auto loop</code> against <code>data/jobs.db</code> to "see what happens".</div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="workflow">
+ <div class="wrap two">
+  <div>
+   <h2>How work is done here</h2>
+   <ul class="tight">
+    <li><b>Lanes</b>: A new capability (README → spec → plan → owner's approval → build → review), B material change, C small fix (<code>request.md</code>), D trivial. Details in <code>documentation/development/WORKFLOW-GUIDE.md</code>.</li>
+    <li><b>Approvals</b> are written by the owner, or recorded from their explicit chat approval of that plan (ADR-0005). Never self-approved.</li>
+    <li><b>Branches</b>: work branches come from <code>develop</code> (ADR-0006); <code>main</code> is stable; merges go through a PR the owner merges.</li>
+    <li><b>Experiment exception</b>: <code>src/jobbot/autopilot/</code> and <code>jobbot auto</code> are declared an experiment with full approval (branch <code>experiment/autopilot</code>); the safety rules still apply.</li>
+    <li><b>Commits</b>: plain messages, no AI co-author trailer.</li>
+   </ul>
+  </div>
+  <div>
+   <h3 style="margin-top:6px">Decisions already made (ADRs)</h3>
+   <table><tbody>
+    <tr><td>0001</td><td>Local-only LLM (Ollama)</td></tr>
+    <tr><td>0002</td><td>Keep the <code>src/</code> layout</td></tr>
+    <tr><td>0003</td><td>Schema only through SQL migration files</td></tr>
+    <tr><td>0004</td><td>Human approval; never auto-submit by default</td></tr>
+    <tr><td>0005</td><td>Chat approvals recorded by the AI</td></tr>
+    <tr><td>0006</td><td><code>develop</code> plus feature branches</td></tr>
+    <tr><td>0007</td><td>Local Streamlit review dashboard</td></tr>
+   </tbody></table>
+   <p style="margin-top:10px">Also read <code>.claude/rules/*.md</code> and <code>.claude/mistakes/common-mistakes.md</code>: short lists of rules and past mistakes.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="add">
+ <div class="wrap two">
+  <div>
+   <h2>Worked example: add a new job source</h2>
+   <ol class="steps">
+    <li>Confirm the source has a public, documented read endpoint and terms that allow it. Fetch one response by hand and note the fields.</li>
+    <li>Add a method to <code>Feeds</code> in <code>sources.py</code> that yields <code>Job</code>s and calls <code>keep(job)</code>.</li>
+    <li>Add its name to <code>BOARD_PLATFORMS</code> (needs company slugs) or <code>FEED_PLATFORMS</code>; for boards also to <code>discover._URLS</code> and <code>_locations</code>.</li>
+    <li>Add it to the default <code>AutopilotSettings.sources</code> and <code>config/settings.example.yaml</code>.</li>
+    <li>Add its host to <code>JOB_HOSTS</code> in <code>dashboard/view.py</code> and a display name to <code>_SOURCE_NAMES</code> in <code>excel.py</code>.</li>
+    <li>Only if the filler can fill its form: add it to <code>FORM_FILL_PLATFORMS</code> and <code>apply_url</code>, and prove it on a mock form first.</li>
+    <li>Write tests with <code>fake_feeds</code>: parsing, pre-filter, a broken response. Run pytest and ruff.</li>
+    <li>For a site that only sends alert emails, add a <code>Site(...)</code> to <code>SITES</code> in <code>alerts.py</code> instead, with a test built from a real, redacted alert email.</li>
+   </ol>
+  </div>
+  <div>
+<pre><code># sources.py: a feed with no company slug
+def examplejobs(self, keep: Keep) -> Iterator[Job]:
+    data = self.json("https://example.org/api/jobs", q="developer")
+    for j in _list(data, "jobs"):           # raises SourceError if the shape is wrong
+        job = Job(
+            platform="examplejobs",
+            job_key=str(j.get("id")),
+            title=str(j.get("title") or ""),
+            company=str(j.get("company") or ""),
+            location="Remote - " + str(j.get("region") or "Worldwide"),
+            description=html_to_text(j.get("description")),
+            url=j.get("url"),
+            easy_apply=False,                   # applied by hand: manual list
+            remote=True,
+            posted_at=_iso(j.get("published")),
+        )
+        if keep(job):
+            yield job</code></pre>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="gotchas">
+ <div class="wrap two">
+  <div>
+   <h2>Gotchas the team already paid for</h2>
+   <ul class="tight">
+    <li><b>Regex edits through a shell heredoc can lose backslashes</b> (<code>\b</code> became a backspace byte once). Edit regex-heavy code with an editor, then grep for <code>\x08</code>.</li>
+    <li><b>Greenhouse job URLs</b> often point to the company's site with no form; use the embed URL from <code>job_key</code>.</li>
+    <li><b>Workday</b> answered three requests, then returned HTTP 429; it is deliberately not a source.</li>
+    <li><b>Lever</b> marks required questions with <code>✱</code> and its city field only offers suggestions on real key presses.</li>
+    <li><b>Ashby</b> draws some Yes/No questions as buttons the collector can't read; the site then refuses the submit, which shows as "NO confirmation seen", never as applied.</li>
+   </ul>
+  </div>
+  <div>
+   <ul class="tight" style="margin-top:46px">
+    <li><b>gpt-oss:20b</b> fails to load on this laptop until the Windows page file is enlarged; do not "fix" that in code. <code>llama3.2</code> works but scores poorly.</li>
+    <li><b>Snapshots</b> in <code>data/screenshots/</code> can show the signed-in name and email; scrub before any reuse.</li>
+    <li><b>Windows</b>: paths via <code>pathlib</code>; set <code>PYTHONIOENCODING=utf-8</code> when piping output; files may have CRLF endings.</li>
+    <li><b>Indeed's terms</b> (2026-09-29) forbid automated access; the old scanner stays only as the owner's decision.</li>
+    <li>Gmail logins of an "External / Testing" Google app expire every 7 days; the "Personal" audience avoids that. Alert tests use synthetic emails built from the documented formats (<code>tests/test_alerts.py</code>).</li>
+   </ul>
+  </div>
+ </div>
+</section>
+
+<footer class="band" style="padding-top:0"><div class="wrap">Jobbot developer guide · branch <code>experiment/autopilot</code> · 2026-12-06 · companion: Jobbot User Manual</div></footer>

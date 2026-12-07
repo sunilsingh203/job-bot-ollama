@@ -2,7 +2,7 @@
 
 A personal tool that finds jobs on Indeed, uses a **local LLM** to read each job description and either **pick the best-matching resume** from a resume library or **skip** the job, then pre-fills the application. **A human approves every application before submit.**
 
-> Status: **Step 1 (matcher), Step 2 (Indeed scanner + SQLite job store + `decide` over the DB) and Step 3 (review dashboard) are built.** Step 4 (form filler) is *(planned)*. Update this file as pieces get built.
+> Status: **Step 1 (matcher), Step 2 (Indeed scanner + SQLite job store + `decide` over the DB) and Step 3 (review dashboard) are built.** The **autopilot experiment** (`jobbot auto ...`: public job feeds, job-alert emails, Greenhouse/Lever/Ashby form filler, unattended loop, Excel log) is built; see "Experiment: autopilot" below and `documentation/development/features/autopilot/` (README, `user-manual.html`, `developer-guide.html`). The Indeed Easily-apply form filler (step 4) is *(planned)* and not allowed by Indeed's terms (2026-09-29). Update this file as pieces get built.
 
 ---
 
