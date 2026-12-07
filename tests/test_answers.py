@@ -432,3 +432,23 @@ def test_dashboard_questions_tab_saves_an_answer(store, tmp_path):
     assert not at.exception, at.exception
     assert AnswerBank(Path(tmp_path) / ANSWERS_FILE).get(SHIFT.label, SHIFT.options) == "Night"
     assert any(t.label.startswith("Questions (0)") for t in at.tabs)
+
+
+def test_dashboard_shows_at_most_questions_shown(store, tmp_path, monkeypatch):
+    from jobbot.dashboard import app
+
+    monkeypatch.setattr(app, "QUESTIONS_SHOWN", 1)
+    notice = Question("Notice period? *", "select", ["Immediate", "30 days"])
+    QuestionLog(tmp_path / QUESTIONS_FILE).record(
+        _approved(store, "a:1"), [SHIFT, notice], when=PAST
+    )
+    at = AppTest.from_function(
+        page_with_answers,
+        kwargs={"db_path": str(tmp_path / "jobs.db"), "resumes_dir": str(tmp_path / "none"),
+                "answers_dir": str(tmp_path)},
+        default_timeout=60,
+    )  # fmt: skip
+    at.run()
+    assert not at.exception, at.exception
+    assert any(t.label.startswith("Questions (2)") for t in at.tabs)
+    assert len([s for s in at.selectbox if (s.key or "").startswith("qa")]) == 1

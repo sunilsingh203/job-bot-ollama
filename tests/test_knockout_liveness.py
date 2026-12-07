@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +15,15 @@ from jobbot.autopilot.answers import ANSWERS_FILE, QUESTIONS_FILE, AnswerBank, Q
 from jobbot.autopilot.fetch import store_job
 from jobbot.autopilot.filler import Field, ProfileAnswers
 from jobbot.autopilot.knockout import knockouts, polarity
-from jobbot.autopilot.liveness import CHECKED_FILE, CLOSED_REASON, still_open, sweep_closed
+from jobbot.autopilot.liveness import (
+    CHECKED_FILE,
+    CLOSED_REASON,
+    RECHECK_HOURS,
+    SWEEP_PER_CYCLE,
+    CheckedLog,
+    still_open,
+    sweep_closed,
+)
 from jobbot.autopilot.sources import SourceError
 from jobbot.config import AutopilotSettings, Profile, Settings
 from jobbot.db import JobStore, ReviewError
@@ -231,6 +240,25 @@ def test_sweep_limit(store, tmp_path):
     feeds = FakeFeeds(open_keys={f"acme:{n}" for n in range(5)})
     assert sweep_closed(store, feeds, limit=2, notify=lambda m: None).checked == 2
     assert len(feeds.calls) == 2
+
+
+def test_sweep_checks_at_most_the_per_cycle_number_by_default(store):
+    keys = [f"acme:{n}" for n in range(SWEEP_PER_CYCLE + 1)]
+    for key in keys:
+        add(store, "lever", key)
+    feeds = FakeFeeds(open_keys=set(keys))
+    assert sweep_closed(store, feeds, notify=lambda m: None).checked == SWEEP_PER_CYCLE
+
+
+def test_open_posting_is_asked_again_after_recheck_hours(tmp_path):
+    t0 = datetime(2026, 12, 8, 9, 0, 0)
+    first = CheckedLog(tmp_path / CHECKED_FILE, now=t0)
+    first.mark(7)
+    first.save({7})
+    window = timedelta(hours=RECHECK_HOURS)
+    almost = CheckedLog(tmp_path / CHECKED_FILE, now=t0 + window - timedelta(minutes=1))
+    later = CheckedLog(tmp_path / CHECKED_FILE, now=t0 + window + timedelta(minutes=1))
+    assert not almost.due(7) and later.due(7)
 
 
 def test_bot_skip_and_undo(store):

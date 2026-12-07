@@ -38,17 +38,6 @@ Entry format:
 
 ---
 
-## M-004: Hard-coded numbers and counters that disagree with config or docs
-- **Mistake:**
-  - the scanner steps result pages by 10, while `searches.yaml` says about 15 jobs per page
-  - `max_new_jobs_per_run` is checked against descriptions read, not against new jobs
-- **Why it matters:** the pacing and caps that protect the Indeed account don't do what the config says.
-- **How to avoid:** read limits from config or a named constant. Make the variable you check
-  count exactly what the setting's name says. Add a test that checks the limit.
-- **Evidence:** `src/jobbot/platforms/indeed/scanner.py`; indeed-scanner Open questions.
-- **Seen:** 2× (last 2026-11-29: review-dashboard remediation copied the port bounds 1024/65535 into `cli.py`; caught by Claude, moved to `config.DASHBOARD_PORT_MIN/MAX`) · **Clean streak:** 2/3 (2026-11-29: google-sign-in, `CHROME_HANDOFF_S`/`CHROME_POLL_S`/env-var order as named constants, each tested; 2026-12-06: cloudflare-wait used named constants `WAIT_POLL_S`, `WAIT_REMINDER_S`, tested)
-
-
 ## M-006: URL/host checks done by string suffix on a parsed hostname
 - **Mistake:** `safe_indeed_url` accepted `https://evil.com\.indeed.com/x`: `urlsplit` keeps the `\` in the hostname, the `.indeed.com` suffix matched, but browsers read `\` as `/` and open `evil.com`.
 - **Why it matters:** the only clickable link on the review page could send the developer to a site that isn't Indeed (BR-14).
@@ -56,12 +45,14 @@ Entry format:
 - **Evidence:** `src/jobbot/dashboard/view.py:50-65`; review-dashboard review F-1 (2026-11-29).
 - **Seen:** 1× (last 2026-11-29) · **Clean streak:** 0/3
 
-## M-007: A data rule guarded on some write paths but not all
-- **Mistake:** BR-12 ("scan/decide never overwrite a review status") got guards on `save_decision` and `set_description`, but `mark_failed` (also called by `decide_pending`) still updates `WHERE id = ?` with no status check.
-- **Why it matters:** overlapping decide runs can turn a job the developer approved into `failed`, losing the review.
-- **How to avoid:** when adding a rule about who may change a column, grep every `UPDATE jobs` in `db.py`, list each one in the plan with its guard (or why none is needed), and test each.
-- **Evidence:** `src/jobbot/db.py:327-332`; review-dashboard review F-3 (2026-11-29).
-- **Seen:** 1× (last 2026-11-29) · **Clean streak:** 0/3
+## M-007: A rule guarded on some paths but not all
+- **Mistake:**
+  - BR-12 ("scan/decide never overwrite a review status") got guards on `save_decision` and `set_description`, but `mark_failed` still updated `WHERE id = ?` with no status check.
+  - "The bot never agrees to terms" was enforced for checkboxes only; a consent dropdown or attestation text field went to the answer bank, so one saved "I agree" would be reused on every form.
+- **Why it matters:** a job the developer approved can turn `failed`; the bot can accept terms for the user.
+- **How to avoid:** when adding a rule about who may change a column, grep every `UPDATE jobs` in `db.py` and test each. When adding a rule about what the bot may answer, apply it to every field type (text, textarea, select, radio, checkbox, combobox) and test each.
+- **Evidence:** `src/jobbot/db.py` `mark_failed`, review-dashboard review F-3 (2026-11-29); `src/jobbot/autopilot/filler.py` `LEGAL_RE`, live read-only form run (2026-12-08).
+- **Seen:** 2× (last 2026-12-08) · **Clean streak:** 0/3
 
 ## M-008: Docs claim more than was verified
 - **Mistake:** recorded in docs that the developer "signed in with Google" in step 0, and that "Google sign-in works", when the developer had only pasted the `jobbot login` output. Also marked spec Open question 8 "Resolved" although schema-invalid `searches.yaml` still gives a traceback.
@@ -75,7 +66,7 @@ Entry format:
 - **Why it matters:** every unplanned Indeed page load from the bot's profile adds to the account's automation footprint; the developer didn't ask for it.
 - **How to avoid:** probe `login`, `scan` and any browser-opening command only through `CliRunner` with `open_browser` (and the plain-Chrome helpers) monkeypatched, or `--help`. Never invoke them for real without the developer's go-ahead.
 - **Evidence:** google-sign-in `review.md` section 3 note (2026-11-29).
-- **Seen:** 1× (last 2026-11-29) · **Clean streak:** 1/3 (2026-11-29: google-sign-in review round 2, probed `load_searches` on tmp files only, no browser)
+- **Seen:** 1× (last 2026-11-29) · **Clean streak:** 2/3 (2026-11-29: google-sign-in review round 2, probed `load_searches` on tmp files only, no browser; 2026-12-08: tested `auto apply` only through the mock harness on 127.0.0.1 and a read-only script on public forms, never a jobbot browser command)
 
 ## M-010: Number validation lets nan/inf through
 - **Mistake:** `jobbot login` checked `timeout_min <= 0` only; `nan` passes (all comparisons are false) and turns the wait into an endless loop.
@@ -84,19 +75,19 @@ Entry format:
 - **Evidence:** `src/jobbot/cli.py:326`; google-sign-in review F-4 (2026-11-29).
 - **Seen:** 1× (last 2026-11-29) · **Clean streak:** 0/3
 
-## M-011: Inline Python via a stdin heredoc mangles `\n` escapes
-- **Mistake:** edited files with `python - <<'EOF' ... EOF` in Git Bash; every `\n` / `\n` inside the script's strings arrived as a real newline, so the written code had broken string literals (3 times on 2026-11-29: `cli.py`, `config.py`, tests).
-- **Why it matters:** broken source or tests; each time cost a ruff/pytest round and a manual repair.
-- **How to avoid:** for scripted edits, write the script to the scratchpad with the Write tool and run it as a file (`.venv/Scripts/python <file>`), or use Edit. Never pipe Python containing backslash escapes through a heredoc.
-- **Evidence:** google-sign-in implementation and remediation (2026-11-29); caught by ruff parse errors and grep.
-- **Seen:** 4× (last 2026-12-06: autopilot, `\b` in a regex became a backspace byte in `filler.py`, and `\t`/`\f` broke a path in the user manual; caught by review and grep) · **Clean streak:** 0/3
+## M-011: Backslash escapes lost when a file is written through a shell heredoc
+- **Mistake:** wrote or edited files with `python - <<'EOF'` or `cat > file <<'EOF'` in Git Bash; `\n`, `\b`, `\t` inside the text arrived as a real newline, backspace or tab, so the code had broken strings or regexes.
+- **Why it matters:** broken source, tests or docs; each time cost a ruff/pytest round and a manual repair, and a wrong regex can pass lint.
+- **How to avoid:** never write anything that contains a backslash through a shell heredoc, including `cat > file <<'EOF'`. Create scripts with the Write tool and run them as files (`.venv/Scripts/python <file>`), or use Edit. Grep for `\x08` after any scripted edit.
+- **Evidence:** google-sign-in (2026-11-29, 3×); autopilot (2026-12-06, `\b` in `filler.py`, `\t`/`\f` in the user manual); 2026-12-08: an f-string in `dashboard/app.py` and `\b` in a knock-out edit script (caught by ruff and by the script's own assertion).
+- **Seen:** 5× (last 2026-12-08) · **Clean streak:** 0/3
 
-## M-012: Added a Co-Authored-By trailer to a commit
-- **Mistake:** the apply-assist docs commit got a `Co-Authored-By: Claude ...` trailer from the harness's attribution reminder, although the developer wants no trailer and no "Claude" in commit messages.
-- **Why it matters:** commit history the developer doesn't want; amending is only safe before a push.
-- **How to avoid:** before every `git commit`, write the message with no trailer and no "Claude"; the developer's preference overrides the harness attribution reminder. Check with `git log -1 --format=%B` before any push.
-- **Evidence:** 2026-12-06, apply-assist docs commit (caught by Claude, amended before push to `4e1fde2`).
-- **Seen:** 1× (last 2026-12-06) · **Clean streak:** 1/3 (2026-12-06: autopilot commit, no trailer)
+## M-012: "Claude" or a Co-Authored-By trailer in a commit message
+- **Mistake:** commit messages carried what the developer doesn't want in history: a `Co-Authored-By: Claude ...` trailer from the harness reminder (apply-assist docs commit, 2026-12-06), and the file name `CLAUDE.md` in the message text (PR #9 docs commit `1198240`, pushed 2026-12-07; the docs commit of 2026-12-08, caught before the push).
+- **Why it matters:** commit history the developer doesn't want; once pushed and merged, fixing it needs a force-push.
+- **How to avoid:** write every commit message and PR body with no trailer and no "Claude" anywhere: call `CLAUDE.md` and `.claude/` "project instructions" or "agent rules". The developer's preference overrides the harness attribution reminder. Before every push, run `git log -1 --format=%B | grep -ciE "claude|co-authored"` and expect 0.
+- **Evidence:** apply-assist docs commit (amended before push to `4e1fde2`); `1198240` (pushed, merged); 2026-12-08 docs commit (amended before push).
+- **Seen:** 3× (last 2026-12-08) · **Clean streak:** 0/3
 
 ## M-013: Success detected from page text without a before-baseline
 - **Mistake:** the form filler took "thank you for applying" anywhere on the page, or any URL change, as proof of submission; job ads and redirects could produce a false "applied".
@@ -104,3 +95,10 @@ Entry format:
 - **How to avoid:** record the page state before acting (`snapshot_form`) and confirm only on a change caused by the action (new thanks URL, or new confirmation text with the Submit button gone); test the ad-text and redirect cases.
 - **Evidence:** `src/jobbot/autopilot/filler.py` `submitted()`; autopilot code review H1 and mock E2E run (2026-12-06).
 - **Seen:** 1× (last 2026-12-06) · **Clean streak:** 0/3
+
+## M-014: Keyword regex matches inside another word
+- **Mistake:** keyword rules without word boundaries: the referral rule `referr` matched "Preferred First Name", so the name was left empty; the location filter once matched "india" in "Indianapolis".
+- **Why it matters:** a field the profile answers stays empty (fewer finished forms), or a wrong job passes the filter.
+- **How to avoid:** wrap keyword alternatives in `\b...\b` (or anchor them), and for every new keyword add a test with a look-alike word that contains it.
+- **Evidence:** `src/jobbot/autopilot/filler.py` `FIELD_RULES`, live read-only form run (2026-12-08); `src/jobbot/autopilot/fetch.py` `Relevance`, commit `3061f14` (2026-12-06).
+- **Seen:** 2× (last 2026-12-08) · **Clean streak:** 0/3

@@ -66,7 +66,7 @@ the status change. Rows are never updated or deleted.
 |---|---|---|
 | `id` | INTEGER PK | Order of the events |
 | `job_id` | INTEGER NOT NULL | `jobs.id` (the foreign key is documentation only: `PRAGMA foreign_keys` is off and jobs are never deleted) |
-| `action` | TEXT NOT NULL | `approve`, `reject`, `change_resume`, `undo`, `mark_applied`, `undo_applied` |
+| `action` | TEXT NOT NULL | `approve`, `reject`, `change_resume`, `undo`, `mark_applied`, `undo_applied`; autopilot experiment: `bot_filled`, `bot_applied`, `undo_bot_applied`, `bot_skipped`, `undo_bot_skipped` |
 | `from_status`, `to_status` | TEXT NOT NULL | The job's status before and after |
 | `resume_id` | TEXT | The effective resume after the action |
 | `note` | TEXT | The note given with the action, if any |
@@ -89,6 +89,13 @@ Indexes: `idx_job_events_job (job_id, id)` (latest event per job, used by `undo_
  pending_review ──(change resume)──▶ pending_review
  manual ──(mark as applied, by hand)──▶ applied ──(undo, only if the latest event is mark_applied)──▶ manual
  approved ──▶ filling ──▶ ready_to_submit ──▶ applied        (form filler, planned)
+
+ Autopilot experiment (company forms, `jobbot auto ...`):
+ pending_review ──(auto loop, score >= --min-score: approve, note "auto-approved: ...")──▶ approved
+ approved ──(form filled, not submitted: bot_filled)──▶ approved
+ approved ──(confirmation page seen: bot_applied)──▶ applied ──(auto undo: undo_bot_applied)──▶ approved
+ pending_review | approved ──(posting closed, or not eligible: bot_skipped)──▶ skipped
+ skipped ──(auto undo, only if the latest event is bot_skipped: undo_bot_skipped)──▶ pending_review
 ```
 
 | Status | Set by | Meaning |
@@ -96,13 +103,13 @@ Indexes: `idx_job_events_job (job_id, id)` (latest event per job, used by `undo_
 | `new` | `upsert_listing`, `set_description`, `reset_failed` | Waiting for a decision (decided only once `description` is set) |
 | `duplicate` | `set_description` | Same description hash as an existing job |
 | `filtered_out` | `save_decision` (`stage == "filter"`) | Rejected by `matcher/filters.py` |
-| `skipped` | `save_decision` | LLM skip, or apply downgraded (low score, no role track, no resume) |
+| `skipped` | `save_decision`; autopilot `record_skipped` | LLM skip, or apply downgraded (low score, no role track, no resume). Autopilot: the posting closed (`liveness.CLOSED_REASON`) or a form question your own answer rules out ("not eligible: ..."); the reason is in `review_note` and `error` |
 | `pending_review` | `save_decision` | Apply, Easily apply: waits for the user |
 | `manual` | `save_decision` | Apply, external apply: the user applies on the company site |
 | `failed` | `mark_failed` | Bad LLM output (invalid JSON) after one retry. `LLMUnavailable`, including a timeout (`LLMTimeout`), does not mark jobs; the run stops |
-| `approved` / `rejected` | `JobStore.approve` / `reject` (+ `approve_many` / `reject_many`), only from a developer action in the dashboard | The user's review. `undo_review` sends them back to `pending_review` until the filler starts (`filling`) |
+| `approved` / `rejected` | `JobStore.approve` / `reject` (+ `approve_many` / `reject_many`), from a developer action in the dashboard, or (autopilot) `auto_approve` when the developer runs `jobbot auto loop` with a score threshold | The user's review. `undo_review` sends them back to `pending_review` until the filler starts (`filling`) |
 | `filling` / `ready_to_submit` | form filler (planned) | Bot fills, stops before Submit |
-| `applied` | `JobStore.mark_applied` (dashboard, `manual` jobs applied by hand); form filler (planned) | Applied. A hand-marked `applied` can go back to `manual` with `undo_applied` |
+| `applied` | `JobStore.mark_applied` (dashboard, `manual` jobs applied by hand); autopilot `record_applied` (only on a confirmation caused by the submit) | Applied. A hand-marked `applied` can go back to `manual` with `undo_applied`; an autopilot one back to `approved` with `jobbot auto undo` |
 
 Review transitions are enforced in `JobStore` by `db.REVIEW_TRANSITIONS`; a refused one raises
 `ReviewError` and changes nothing. `save_decision` and `mark_failed` only update a `new` job and
@@ -118,6 +125,18 @@ Review transitions are enforced in `JobStore` by `db.REVIEW_TRANSITIONS`; a refu
 | `decisions.jsonl` | `matcher/decide.py` (`Matcher._log`) | Append-only, one JSON object per decision: `ts`, `job` (`title`, `company`, `location`, `url`, `platform`, `description_sha256`) and `decision` (the full `Decision` model, incl. `model`, `prompt_version`, `latency_s`). Used for accuracy review and prompt comparisons |
 | `screenshots/` | `browser.save_snapshot`, called by the scanner (`platforms/indeed/scanner.py`) at its failure points; the planned form filler can reuse it | Failure snapshot sets `<YYYYMMDD-HHMMSS-mmm>_<reason>[_<jobkey>].png` + `.html` (local time; full-page PNG; page HTML as UTF-8). Reasons: `goto_error`, `no_cards`, `dom_fallback`, `json_empty`, `no_description` (with the sanitised job key, `[A-Za-z0-9]{1,32}`), `human_timeout`. After each save only the newest `browser.screenshots_keep` (default 50) sets are kept; files not matching that name pattern are never touched. **May contain the signed-in name/email and session tokens:** never share, commit or turn into a fixture without scrubbing |
 
+### Autopilot experiment files in `data/`
+
+| File | Written by | Contents |
+|---|---|---|
+| `applications.xlsx` | `autopilot/excel.py`, after every `auto apply`, loop cycle and `auto export` | Sheets Applied, Needs you, Summary, rebuilt from `jobs.db`. Cells are written as text, never as formulas. If the file is open in Excel, a dated copy is written next to it |
+| `answers.yaml` | the dashboard Questions tab, `jobbot auto questions` | Your own answers to form questions: a list of `{question, options?, answer, saved}`. The filler uses it before the `profile.yaml` rules. Consent and attestation questions are never asked there and never answered from it |
+| `questions.json` | `autopilot/answers.QuestionLog` (`auto apply`, loop) | Required questions the filler couldn't answer: `questions` (key -> text, kind, options) and `jobs` (job id -> last try, question keys). A job whose questions were all answered after its last try is filled again before new jobs |
+| `liveness.json` | `autopilot/liveness.py` (`auto sweep`, loop) | Job id -> when its posting was last seen open; asked again after `RECHECK_HOURS` (24) |
+| `dataset_skipped.json` | `autopilot/datasets.py` (`openapply` source) | Dataset job keys looked at and not kept (closed, region-locked, no description) -> date; forgotten after `SKIP_DAYS` (45) |
+| `ats_boards.json` | `autopilot/resolve.py` (`auto alerts`) | Company name -> Greenhouse/Lever/Ashby board found (or none), cached for 7 days |
+| `gmail_client_secret.json`, `gmail_token.json` | you; `jobbot auto alerts --connect` | Google OAuth desktop client and the read-only Gmail token. **Credentials:** never share or commit |
+
 ## Configuration and personal input files
 
 | File | Committed? | Contents |
@@ -126,6 +145,9 @@ Review transitions are enforced in `JobStore` by `db.REVIEW_TRANSITIONS`; a refu
 | `config/settings.yaml` | **no** | The user's overrides (every key optional); validated by `config.Settings` |
 | `config/searches.yaml` | yes | Indeed searches (`name`, `query`, `location`, `max_pages`, `fromage`, `sort`, `extra_params`) |
 | `config/mnc_companies.txt` | yes | User-maintained MNC list (first source for company type) |
+| `config/companies.yaml` | yes | Autopilot: company boards to read, `{greenhouse: [slug, ...], lever: [...], ashby: [...], ...}`; built by `jobbot auto discover` |
+| `config/company_candidates.txt` | yes | Autopilot: company names `jobbot auto discover` tries |
+| `autopilot:` keys in `config/settings.example.yaml` | yes | Sources (incl. `openapply`, `dataset_platforms`, `dataset_max_age_days`), title/location filters, `daily_apply_limit` (25), `auto_submit` (false), `auto_approve_min_score`, Gmail query |
 | `profile.example.yaml` | yes | Template |
 | `profile.yaml` | **no** | The candidate's facts (`total_experience_years`, location, remote/relocate, notice period, CTC, extra keys for form answers) |
 | `resumes/resumes.example.yaml` | yes | Template |
@@ -141,6 +163,7 @@ Review transitions are enforced in `JobStore` by `db.REVIEW_TRANSITIONS`; a refu
 | `config/settings.yaml` | Personal tuning and blacklists |
 | `data/` | Job history, decisions, resume summaries, screenshots |
 | `browser_profile/` | Indeed session cookies: treat as a credential |
+| `browser_profile_ats/` | Autopilot's separate Chrome profile for company forms (no logins, but site cookies) |
 | `.venv/`, caches | Build artefacts |
 
 ## Backups and destructive changes

@@ -1,4 +1,9 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jobbot User Manual</title>
+<meta name="claude:search" content="A user manual for jobbot, a local command-line tool that finds junior tech jobs, picks a resume with a local AI and fills company application forms. It covers setup, attended and unattended use, the Questions tab, the Excel log, settings, alert emails and troubleshooting in short sections and tables. A how-to guide or handbook.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -72,10 +77,10 @@ footer{color:var(--mute);font-size:14px}
   <h1>Jobbot User Manual</h1>
   <p class="lead">Jobbot finds junior software, Java and DevOps jobs in India and remote, lets your local AI pick the right resume, fills company application forms and logs every application in Excel. It never logs into LinkedIn, Indeed or Naukri, and it never sends anything you didn't allow.</p>
   <div class="route" aria-label="The daily route: six steps, who acts at each">
-   <div class="st bot"><span class="who">Bot</span><b>1 Find</b><small>Reads 10 public job feeds and your LinkedIn / Indeed / Naukri alert emails. No login to any site.</small><small><code>auto fetch</code> · <code>auto alerts</code></small></div>
+   <div class="st bot"><span class="who">Bot</span><b>1 Find</b><small>Reads 10 public job feeds, a free daily job dataset and your LinkedIn / Indeed / Naukri alert emails. No login to any site.</small><small><code>auto fetch</code> · <code>auto alerts</code></small></div>
    <div class="st bot"><span class="who">Bot · local AI</span><b>2 Decide</b><small>Rules, then your local model: apply or skip, and which resume.</small><small><code>decide</code></small></div>
    <div class="st you"><span class="who">You, or a score rule</span><b>3 Approve</b><small>Approve in the dashboard, or let jobs above a score pass.</small><small><code>dashboard</code></small></div>
-   <div class="st bot"><span class="who">Bot</span><b>4 Fill</b><small>Opens the company form, uploads the resume, fills what your profile answers.</small><small><code>auto apply</code></small></div>
+   <div class="st bot"><span class="who">Bot</span><b>4 Fill</b><small>Checks the posting is still open, opens the company form, uploads the resume, fills what your profile and your saved answers cover.</small><small><code>auto apply</code></small></div>
    <div class="st you"><span class="who">You, or --submit</span><b>5 Submit</b><small>You click Submit, or the bot does when every required answer is known.</small></div>
    <div class="st bot"><span class="who">Bot</span><b>6 Log</b><small>Sees the thank-you page, marks the job applied, updates Excel.</small><small><code>applications.xlsx</code></small></div>
   </div>
@@ -86,7 +91,7 @@ footer{color:var(--mute);font-size:14px}
 <section class="band">
  <div class="wrap">
   <nav class="toc" aria-label="Contents">
-   <a href="#setup">One-time setup</a><a href="#daily">Daily use</a><a href="#profile">Your profile</a><a href="#review">Reviewing jobs</a><a href="#excel">The Excel log</a><a href="#settings">Settings</a><a href="#alerts">Alert emails</a><a href="#trouble">Troubleshooting</a><a href="#never">What it never does</a>
+   <a href="#setup">One-time setup</a><a href="#daily">Daily use</a><a href="#profile">Your profile</a><a href="#questions">Questions it asks you</a><a href="#review">Reviewing jobs</a><a href="#excel">The Excel log</a><a href="#settings">Settings</a><a href="#alerts">Alert emails</a><a href="#trouble">Troubleshooting</a><a href="#never">What it never does</a>
   </nav>
  </div>
 </section>
@@ -125,12 +130,14 @@ jobbot auto apply --limit 3</code></pre>Check that the filled forms look right b
      <tr><td><code>config/companies.yaml</code></td><td>Company job boards to read</td></tr>
      <tr><td><code>data/jobs.db</code></td><td>Every job, decision and action (private)</td></tr>
      <tr><td><code>data/applications.xlsx</code></td><td>Your application log (private)</td></tr>
+     <tr><td><code>data/answers.yaml</code></td><td>Your answers to form questions, saved from the Questions tab (private)</td></tr>
      <tr><td><code>browser_profile_ats/</code></td><td>The Chrome profile used for company forms</td></tr>
     </tbody></table></div>
    <div class="note">Everything marked private is ignored by git and never leaves your computer, except your answers and resume on the forms you apply to.</div>
    <h3>Job sources</h3>
    <p>Company boards: Greenhouse, Lever, Ashby, SmartRecruiters, Keka (about 70 companies such as Groww, Paytm, CRED, Meesho, Zeta, Sarvam, Teachmint, Stripe, MongoDB).</p>
    <p>Remote boards: Himalayas, We Work Remotely, Remotive, RemoteOK, Jobicy.</p>
+   <p>The open-apply-jobs dataset: a free daily snapshot of the job boards of thousands of companies (Greenhouse, Lever, Ashby, Workday and others). Jobbot downloads only the parts it needs and ignores postings older than 60 days. Jobs on systems it can't fill (Workday and others) end up in the Manual tab when the AI says apply.</p>
    <p>Only junior software, Java, DevOps, platform and data engineering titles in India, or remote jobs open to India, are kept.</p>
   </div>
  </div>
@@ -145,16 +152,16 @@ jobbot auto apply --limit 3</code></pre>Check that the filled forms look right b
 <pre><code>jobbot auto fetch --decide     # new jobs + AI decisions
 jobbot dashboard               # approve or reject
 jobbot auto apply              # fill each approved form</code></pre>
-    <p>For each approved job a Chrome window opens with the form filled. Check it, answer anything listed as <i>needs you</i>, and click Submit. Jobbot sees the thank-you page, marks the job applied and moves to the next one. Close the tab to skip a job.</p>
+    <p>For each approved job a Chrome window opens with the form filled. Check it, answer anything listed as <i>needs you</i>, and click Submit. Jobbot sees the thank-you page, marks the job applied and moves to the next one. Close the tab to skip a job. If the form asks something your own answers rule you out of (say, visa sponsorship), the terminal shows "may not be eligible"; you decide.</p>
    </div>
    <div class="mode bot">
     <h3>Unattended: go to office</h3>
 <pre><code>jobbot auto loop --min-score 80 --submit</code></pre>
-    <p>Every 2 hours (<code>--every 120</code>): fetch, read alert emails (once Gmail is connected), decide, approve jobs scored 80 or more, fill the forms, and click Submit only when every required field was answered from your profile. Forms with a CAPTCHA or an unknown question are skipped and listed in Excel under <i>Needs you</i>. It stops at 25 forms a day.</p>
+    <p>Every 2 hours (<code>--every 120</code>): fetch, read alert emails (once Gmail is connected), decide, drop postings that have closed, approve jobs scored 80 or more, fill the forms, and click Submit only when every required field was answered from your profile or your saved answers. Forms with a CAPTCHA or an unknown question are left for you and listed in Excel under <i>Needs you</i>. A job whose form asks something your own answer rules out (say "Are you authorized to work in the US?" when you aren't) is skipped without filling. It stops at 25 forms a day.</p>
     <p>Before you leave: plug in the charger and stop Windows from sleeping with <code>powercfg /change standby-timeout-ac 0</code>. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop it.</p>
    </div>
   </div>
-  <div class="note">Be honest with yourself about the numbers: most real forms ask company-specific questions ("What excites you about us?", "Years of experience with Kubernetes?"). Jobbot never invents those answers, so many jobs end up in <i>Needs you</i>. Finish them with <code>jobbot auto apply</code> in the evening.</div>
+  <div class="note">Be honest with yourself about the numbers: most real forms ask company-specific questions ("What excites you about us?", "Years of experience with Kubernetes?"). Jobbot never invents those answers, so many jobs end up in <i>Needs you</i>. Answer each question once in the dashboard's <b>Questions</b> tab: every job waiting on it is filled again on the next run. Finish the rest with <code>jobbot auto apply</code> in the evening.</div>
   <h3>All commands</h3>
   <div class="scroll"><table class="stack">
    <thead><tr><th>Command</th><th>What it does</th></tr></thead>
@@ -167,7 +174,9 @@ jobbot auto apply              # fill each approved form</code></pre>
     <tr><td data-l="Command"><code>jobbot auto apply [--limit N] [--submit]</code></td><td data-l="Does">Fill approved company forms in Chrome</td></tr>
     <tr><td data-l="Command"><code>jobbot auto loop --min-score N [--submit] [--every M]</code></td><td data-l="Does">The unattended cycle</td></tr>
     <tr><td data-l="Command"><code>jobbot auto export</code></td><td data-l="Does">Rebuild data/applications.xlsx now</td></tr>
-    <tr><td data-l="Command"><code>jobbot auto undo ID</code></td><td data-l="Does">Undo an "applied" the bot recorded</td></tr>
+    <tr><td data-l="Command"><code>jobbot auto questions [--answer]</code></td><td data-l="Does">List the form questions waiting for your answer; answer them right there</td></tr>
+    <tr><td data-l="Command"><code>jobbot auto sweep [--limit N]</code></td><td data-l="Does">Drop waiting jobs whose posting has closed (the loop does this itself)</td></tr>
+    <tr><td data-l="Command"><code>jobbot auto undo ID</code></td><td data-l="Does">Undo an "applied" or a skip the bot recorded</td></tr>
     <tr><td data-l="Command"><code>jobbot jobs [--status S]</code> / <code>jobbot show ID</code></td><td data-l="Does">List jobs / show one job in full</td></tr>
    </tbody></table></div>
  </div>
@@ -203,6 +212,7 @@ custom_answers:
    <div class="scroll"><table>
     <thead><tr><th>Question on the form</th><th>Answer comes from</th></tr></thead>
     <tbody>
+     <tr><td>A question you answered in the Questions tab</td><td><code>data/answers.yaml</code> (checked first)</td></tr>
      <tr><td>First / Last / Full (legal) name</td><td><code>name</code> (or first_name, last_name)</td></tr>
      <tr><td>Email, Phone</td><td><code>email</code>, <code>phone</code></td></tr>
      <tr><td>LinkedIn, GitHub, Portfolio</td><td><code>linkedin_url</code>, <code>github_url</code>, <code>portfolio_url</code></td></tr>
@@ -214,7 +224,10 @@ custom_answers:
      <tr><td>Location (City), Country</td><td><code>current_location</code>, <code>country</code></td></tr>
      <tr><td>Anything else</td><td>your <code>custom_answers</code> (regex on the question), first match wins</td></tr>
     </tbody></table></div>
-   <p>Never answered by the bot: per-skill experience, office or hybrid preference, US visa questions, "how did you hear about us", emergency contacts, gender, essays and consent boxes.</p>
+   <p>Never answered by the bot: per-skill experience, office or hybrid preference, US visa questions, "how did you hear about us", emergency contacts, gender, essays, and consent, privacy or attestation questions in any form (box, dropdown or text).</p>
+   <h3 id="questions" style="margin-top:18px">Questions your profile can't answer: answer each once</h3>
+   <p>When a form asks a required question that <code>profile.yaml</code> doesn't cover, jobbot leaves it empty and writes it down once, however many jobs ask it. Open the dashboard's <b>Questions</b> tab (or run <code>jobbot auto questions --answer</code>): each question shows how many jobs wait on it. Your answer is saved in <code>data/answers.yaml</code> and used for that exact question, with the same choices, on every later form. The waiting jobs are filled again first on the next <code>auto apply</code> or loop run.</p>
+   <p>If a saved answer isn't one of a new form's choices, the question comes back marked "did not fit". You can delete a saved answer in the tab's <i>Saved answers</i> list. Consent and privacy questions never appear there: you always answer those yourself on the form.</p>
   </div>
  </div>
 </section>
@@ -223,7 +236,7 @@ custom_answers:
  <div class="wrap two">
   <div>
    <h2>Reviewing jobs in the dashboard</h2>
-   <p><code>jobbot dashboard</code> opens a local page with four tabs: <b>Review</b> (the AI said apply and the job has a fillable form), <b>Manual</b> (LinkedIn / Indeed / Naukri and remote-board jobs you apply to on their own site; it shows the resume file to upload and your profile answers with copy buttons, then press <i>Mark as applied</i>), <b>History</b> and <b>Skipped / filtered / failed</b>.</p>
+   <p><code>jobbot dashboard</code> opens a local page with five tabs: <b>Review</b> (the AI said apply and the job has a fillable form), <b>Manual</b> (LinkedIn / Indeed / Naukri and remote-board jobs you apply to on their own site; it shows the resume file to upload and your profile answers with copy buttons, then press <i>Mark as applied</i>), <b>History</b>, <b>Skipped / filtered / failed</b> and <b>Questions</b> (see Your profile).</p>
    <p>For each job you can approve, reject, change the resume or undo, and open the job page. Every action is checked and logged, so nothing is lost.</p>
   </div>
   <div>
@@ -231,7 +244,7 @@ custom_answers:
    <div class="scroll"><table>
     <tbody>
      <tr><td><code>new</code></td><td>Stored, waiting for the AI</td></tr>
-     <tr><td><code>filtered_out</code> / <code>skipped</code></td><td>Rules or AI said no</td></tr>
+     <tr><td><code>filtered_out</code> / <code>skipped</code></td><td>Rules or AI said no, the posting closed, or a form question rules you out (<code>jobbot auto undo ID</code> brings a bot skip back)</td></tr>
      <tr><td><code>pending_review</code></td><td>AI says apply; waiting for you</td></tr>
      <tr><td><code>manual</code></td><td>AI says apply; apply on the job's own site</td></tr>
      <tr><td><code>approved</code></td><td>Ready for the form filler</td></tr>
@@ -309,6 +322,9 @@ custom_answers:
     <tr><td data-l="You see">Daily limit reached</td><td data-l="Do">The cap of 25 forms is used; it resets tomorrow.</td></tr>
     <tr><td data-l="You see">"Submit clicked, NO confirmation seen"</td><td data-l="Do">Check your email for a confirmation before applying again. If it did go through, mark it in the dashboard.</td></tr>
     <tr><td data-l="You see">A job marked applied that wasn't</td><td data-l="Do"><code>jobbot auto undo ID</code> (the Job # is in Excel).</td></tr>
+    <tr><td data-l="You see">A job skipped as "closed" or "not eligible" that you still want</td><td data-l="Do"><code>jobbot auto undo ID</code> puts it back in the review queue.</td></tr>
+    <tr><td data-l="You see">The same question on many forms</td><td data-l="Do">Answer it once in the dashboard's Questions tab.</td></tr>
+    <tr><td data-l="You see">"Your saved answer … did not fit this form"</td><td data-l="Do">That form offers different choices: pick one of them in the Questions tab.</td></tr>
     <tr><td data-l="You see">CAPTCHA on a form</td><td data-l="Do">The bot never solves them. Run <code>jobbot auto apply</code> and solve it yourself.</td></tr>
     <tr><td data-l="You see">"Could not start Chrome … another jobbot window"</td><td data-l="Do">Close the other jobbot Chrome window first.</td></tr>
     <tr><td data-l="You see">A feed "skipped" during fetch</td><td data-l="Do">That site was down or changed; the others still ran. It retries next time.</td></tr>
@@ -328,8 +344,8 @@ custom_answers:
     <li>Log into LinkedIn, Indeed, Wellfound, Naukri or any job site, or store a password</li>
     <li>Solve CAPTCHAs, use stealth browsers, proxies or anything that hides it from bot checks</li>
     <li>Click Submit unless you turned on <code>--submit</code>, and then only on complete forms</li>
-    <li>Invent an answer: no profile answer means an empty field and a "needs you" note</li>
-    <li>Tick consent or terms boxes for you</li>
+    <li>Invent an answer: answers come only from <code>profile.yaml</code> and the answers you saved; anything else stays empty with a "needs you" note</li>
+    <li>Answer consent, privacy or terms questions for you, whether a box, a dropdown or a text field</li>
     <li>Send your data anywhere except the forms you apply to; the AI runs on your own PC</li>
    </ul>
   </div>
@@ -338,11 +354,12 @@ custom_answers:
    <ul class="nope">
     <li>Watch one attended batch after every change to <code>profile.yaml</code></li>
     <li>Keep the daily limit near 25: many thoughtful applications beat hundreds of spam ones</li>
-    <li>Read the <i>Needs you</i> sheet every evening; add frequent questions to <code>custom_answers</code></li>
+    <li>Read the <i>Needs you</i> sheet every evening and answer what's waiting in the Questions tab</li>
     <li>Your resume reaches Lever and Ashby as soon as it is uploaded, before Submit</li>
    </ul>
   </div>
  </div>
 </section>
 
-<footer class="band" style="padding-top:0"><div class="wrap">Jobbot user manual · autopilot experiment, branch <code>experiment/autopilot</code> · 2026-12-06</div></footer>
+<footer class="band" style="padding-top:0"><div class="wrap">Jobbot user manual · autopilot experiment, branch <code>experiment/autopilot</code> · updated 2026-12-08</div></footer>
+</html>

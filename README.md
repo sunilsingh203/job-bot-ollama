@@ -52,6 +52,19 @@ pytest                                 # unit tests (no LLM, no browser, no netw
 ruff check src tests; ruff format src tests
 ```
 
+Autopilot (experiment; guides in `documentation/development/features/autopilot/`):
+```powershell
+jobbot auto discover [-c slug]         # find companies' Greenhouse/Lever/Ashby boards -> config/companies.yaml
+jobbot auto fetch [-s source] [--decide]   # public job feeds + open-apply-jobs dataset -> data/jobs.db
+jobbot auto apply [--limit N] [--submit]   # fill approved company forms; you (or --submit) click Submit
+jobbot auto loop --min-score 75 [--submit] [--every 120]   # unattended: fetch, decide, sweep, approve, fill, repeat
+jobbot auto questions [--answer]       # form questions profile.yaml can't answer; answer each once
+jobbot auto sweep [--limit 500]        # closed company-board postings -> skipped
+jobbot auto export                     # data/applications.xlsx (also written after every apply/loop cycle)
+jobbot auto alerts [--connect] [--eml-dir DIR] [--decide]   # LinkedIn/Indeed/Naukri/Wellfound alert emails
+jobbot auto undo ID                    # undo an autopilot "applied" (-> approved) or skip (-> review queue)
+```
+
 ## Signing in to Indeed (`jobbot login`)
 Run it once before your first scan, and again whenever `jobbot scan` reports `signed in: no`.
 How long an Indeed session lasts isn't known yet.

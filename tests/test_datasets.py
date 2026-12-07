@@ -172,6 +172,18 @@ def test_skip_list_forgets_old_entries(tmp_path):
     assert "lever:a:1" not in s and "lever:a:2" in s
 
 
+def test_skip_list_keeps_entries_for_skip_days(tmp_path):
+    from jobbot.autopilot.datasets import SKIP_DAYS
+
+    today = date(2026, 12, 8)
+    path = tmp_path / "skipped.json"
+    edge = (today - timedelta(days=SKIP_DAYS)).isoformat()
+    past = (today - timedelta(days=SKIP_DAYS + 1)).isoformat()
+    path.write_text(json.dumps({"lever:a:1": edge, "lever:a:2": past}), encoding="utf-8")
+    s = SkipList(path, today=today)
+    assert "lever:a:1" in s and "lever:a:2" not in s
+
+
 def test_workday_description_comes_from_the_file(keep):
     hub = FakeHub({WORKDAY_PATH: _parquet(WORKDAY_ROWS)})
     skipped = SkipList(None)

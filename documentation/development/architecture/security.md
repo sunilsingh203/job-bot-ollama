@@ -41,6 +41,32 @@ threat model. Short agent rules: `.claude/rules/safety.md`.
 | T-16 | A job approved or applied without the user, or a review silently overwritten | `approved` is set only by `JobStore.approve` / `approve_many`, called from a dashboard button. Every review transition is checked in `JobStore` (`REVIEW_TRANSITIONS`), not only in the UI. `save_decision` / `mark_failed` / `set_description` can't overwrite a reviewed job (a re-scan or `decide` running next to the dashboard). Every review action is recorded in `job_events` |
 | T-14 | Personal data in logs | `decisions.jsonl` stores job fields and the decision, not resume text or `profile.yaml`. Don't log profile values, cookies or page HTML outside `data/`. The scan output prints only snapshot file paths and the first line of an error, never page content. Never paste snapshots into issues, docs, chat or fixtures without scrubbing |
 
+## Autopilot experiment (`jobbot auto ...`)
+
+The developer declared the autopilot an experiment on 2026-12-06 (`CLAUDE.md`, "Experiment:
+autopilot"). It applies on company forms (Greenhouse, Lever, Ashby), never on Indeed, so T-3 and
+T-4 still hold for Indeed. How its controls differ:
+
+- **Submit (T-3):** only with `autopilot.auto_submit: true` (default `false`) or `--submit`, and
+  only when every required field was answered from `profile.yaml` or `data/answers.yaml` (answers
+  you typed yourself). A placeholder choice, an unticked required box or an empty required
+  question blocks the submit; the job stays `approved` for you.
+- **Consent (T-7):** the bot never ticks, picks or types an answer to a consent, privacy or
+  attestation question, whatever the field type, and never stores one in the answer bank
+  (2026-12-08, after a live form asked consent as a dropdown).
+- **No invented answers (T-7):** no LLM writes form answers. Unknown questions are left empty and
+  listed once in the Questions tab / `jobbot auto questions`.
+- **"Applied" only on proof:** a confirmation caused by the submit (a new thank-you URL, or new
+  confirmation text with the Submit button gone). Anything else stays `approved`.
+- **Bot checks (T-6):** a CAPTCHA means skip the job and leave it for you. No stealth browser,
+  proxies or fingerprint changes. Separate Chrome profile `browser_profile_ats/`, no logins.
+- **Volume:** `autopilot.daily_apply_limit` (default 25), counted on `bot_filled` events. Feeds,
+  the open-apply-jobs dataset and the closed-posting check use public read-only APIs with a delay
+  between requests; the check asks at most `SWEEP_PER_CYCLE` (100) postings per loop cycle.
+- **Gmail:** read-only scope; jobbot reads only the configured label (enforced in code) and never
+  follows tracking links. The token sits in `data/` (gitignored).
+- **Excel log:** scraped text is written as text, never as a formula.
+
 ## Blueprint security items that don't apply
 
 | Blueprint item | Why it's N/A |
